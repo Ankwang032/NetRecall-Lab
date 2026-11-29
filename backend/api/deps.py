@@ -18,7 +18,7 @@ def get_session(request: Request) -> Iterator[Session]:
 def get_llm(request: Request) -> LLMClient:
     llm = request.app.state.llm
     if llm is None:
-        raise HTTPException(status_code=503, detail="LLM이 설정되지 않았습니다 (GEMINI_API_KEY)")
+        raise HTTPException(status_code=503, detail="LLM이 설정되지 않았습니다 (ANTHROPIC_API_KEY 또는 GEMINI_API_KEY)")
     return llm
 
 

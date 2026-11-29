@@ -38,8 +38,9 @@ RULES = Rules()
 
 @dataclass(frozen=True)
 class Today:
-    due: int          # 지금 복습할 카드
+    due: int          # 지금 복습할 카드 (새 카드 제외, D72)
     overdue: int      # 그중 오늘 0시 전에 예정이었던 카드 (밀린 복습)
+    new: int          # 한 번도 학습하지 않은 카드. 오늘의 복습에서 따로 시작한다
     reviewed: int     # 오늘 남긴 복습 기록 수
     concepts: int     # 활성 개념
     cards: int        # 활성 카드
@@ -144,17 +145,19 @@ def summary(session: Session, now: datetime, rules: Rules = RULES) -> Summary:
     ).all()
 
     reviews_by_day = _reviews_by_day(logs, volume_start, today)
+    studied = [card for card, _ in live if not fsrs.is_new(card.card_json)]  # 복습 대상 (새 카드 제외)
     return Summary(
         today=Today(
-            due=sum(to_kst(card.due_at) <= to_kst(now) for card, _ in live),
-            overdue=sum(to_kst(card.due_at).date() < today for card, _ in live),
+            due=sum(to_kst(card.due_at) <= to_kst(now) for card in studied),
+            overdue=sum(to_kst(card.due_at).date() < today for card in studied),
+            new=len(live) - len(studied),
             reviewed=sum(to_kst(log.reviewed_at).date() == today for log in logs),
             concepts=session.scalar(select(func.count()).select_from(Concept).where(Concept.archived.is_(False))) or 0,
             cards=len(live),
             streak_days=_streak(session, today),
         ),
         reviews_by_day=reviews_by_day,
-        due_by_day=_due_by_day([card for card, _ in live], today),
+        due_by_day=_due_by_day(studied, today),
         errors_by_week=[_week(reviews_by_day[i:i + 7]) for i in range(0, VOLUME_DAYS, 7)],
         stages=_stages([card for card, _ in live], rules),
         categories=_categories(live, [log for log in logs if to_kst(log.reviewed_at).date() >= recent_start], rules),
@@ -265,6 +268,8 @@ def _weak_concepts(session: Session, live_cards: dict[int, tuple[ReviewCard, Con
     concepts: dict[str, Concept] = {}
     for card, concept in live_cards.values():
         concepts[concept.id] = concept
+        if fsrs.is_new(card.card_json):  # 새 카드는 복습 예정이 아니다 (D72)
+            continue
         due = to_kst(card.due_at)
         if concept.id not in next_due or due < next_due[concept.id]:
             next_due[concept.id] = due

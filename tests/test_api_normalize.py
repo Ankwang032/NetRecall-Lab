@@ -20,6 +20,7 @@ EXTRACTION = ConceptExtraction(
 @pytest.fixture
 def make_client(tmp_path, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
     def make(*responses, llm=True):
         root = tmp_path / "concepts"

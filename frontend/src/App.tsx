@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowsClockwiseIcon, BooksIcon, CardsIcon, ChartBarIcon, FilePlusIcon, FlaskIcon, GraphIcon, SpinnerIcon, type Icon } from "@phosphor-icons/react";
+import { ArrowsClockwiseIcon, BooksIcon, CardsIcon, ChartBarIcon, FilePlusIcon, FlaskIcon, GraphIcon, MonitorIcon, MoonIcon, SpinnerIcon, SunIcon, type Icon } from "@phosphor-icons/react";
 import { BrowserRouter, NavLink, Route, Routes } from "react-router";
 import { toast } from "sonner";
 import { api, ApiError, errorMessage, type DueCard, type SyncResponse } from "@/api";
@@ -12,7 +12,24 @@ import { StudySession } from "@/components/StudySession";
 import { UploadDialog } from "@/components/UploadDialog";
 import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
+import { loadTheme, saveTheme, THEMES, type ThemeChoice } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+
+const THEME_ICONS: Record<ThemeChoice, Icon> = { system: MonitorIcon, light: SunIcon, dark: MoonIcon };
+
+// 누를 때마다 시스템 → 라이트 → 다크 순서로 바꾼다
+function ThemeButton({ theme, onChange }: { theme: ThemeChoice; onChange: (next: ThemeChoice) => void }) {
+  const i = THEMES.findIndex((t) => t.value === theme);
+  const next = THEMES[(i + 1) % THEMES.length];
+  const ThemeIcon = THEME_ICONS[theme];
+  const label = `테마: ${THEMES[i].label}`;
+  return (
+    <Button variant="ghost" className="h-10 justify-start gap-3 px-3 text-sm [&_svg:not([class*='size-'])]:size-4.5"
+      onClick={() => onChange(next.value)} title={`${label} (누르면 ${next.label})`} aria-label={`${label}. 누르면 ${next.label}로 바꿉니다`}>
+      <ThemeIcon aria-hidden /> <span className="hidden md:inline">{label}</span>
+    </Button>
+  );
+}
 
 const SYNC_LABELS: Record<string, string> = {
   created: "새로 추가",
@@ -61,16 +78,20 @@ const NAV: { to: string; label: string; icon: Icon }[] = [
 
 function Shell() {
   const [cards, setCards] = useState<DueCard[] | null>(null);
+  const [newCards, setNewCards] = useState<DueCard[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [session, setSession] = useState<DueCard[] | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncIssues, setSyncIssues] = useState<SyncResponse | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [topic, setTopic] = useState<string | null>(null); // 학습을 마치고 돌아와도 고른 주제를 유지한다
+  const [theme, setTheme] = useState<ThemeChoice>(loadTheme);
 
   async function loadCards() {
     try {
-      setCards(await api.dueCards());
+      const [due, fresh] = await Promise.all([api.dueCards(), api.newCards()]);
+      setCards(due);
+      setNewCards(fresh);
       setLoadError(null);
     } catch (e) {
       setLoadError(errorMessage(e));
@@ -115,6 +136,11 @@ function Shell() {
     setSession([...pool.slice(i), ...pool.slice(0, i)]);
   }
 
+  function changeTheme(next: ThemeChoice) {
+    saveTheme(next);
+    setTheme(next);
+  }
+
   function exitSession() {
     setSession(null);
     loadCards();
@@ -143,13 +169,14 @@ function Shell() {
           ))}
         </nav>
         <div className="mt-auto flex flex-col gap-1.5">
-          <Button variant="ghost" className="h-11 justify-start gap-3 px-3 text-base [&_svg:not([class*='size-'])]:size-5" onClick={() => setUploadOpen(true)} title="개념 추가">
+          <Button variant="ghost" className="h-10 justify-start gap-3 px-3 text-sm [&_svg:not([class*='size-'])]:size-4.5" onClick={() => setUploadOpen(true)} title="개념 추가">
             <FilePlusIcon aria-hidden /> <span className="hidden md:inline">개념 추가</span>
           </Button>
-          <Button variant="ghost" className="h-11 justify-start gap-3 px-3 text-base [&_svg:not([class*='size-'])]:size-5" onClick={runSync} disabled={syncing} title="동기화">
+          <Button variant="ghost" className="h-10 justify-start gap-3 px-3 text-sm [&_svg:not([class*='size-'])]:size-4.5" onClick={runSync} disabled={syncing} title="동기화">
             {syncing ? <SpinnerIcon className="animate-spin" aria-hidden /> : <ArrowsClockwiseIcon aria-hidden />}
             <span className="hidden md:inline">동기화</span>
           </Button>
+          <ThemeButton theme={theme} onChange={changeTheme} />
         </div>
       </aside>
 
@@ -162,6 +189,7 @@ function Shell() {
             ) : (
               <ReviewList
                 cards={cards}
+                newCards={newCards}
                 topic={topic}
                 onTopic={setTopic}
                 error={loadError}
@@ -188,7 +216,7 @@ function Shell() {
       </main>
 
       <UploadDialog open={uploadOpen} onOpenChange={setUploadOpen} onSaved={loadCards} />
-      <Toaster />
+      <Toaster theme={theme} />
     </div>
   );
 }

@@ -13,7 +13,7 @@ cd frontend && npm install && npm test                 # UI 테스트
 ## 서버 실행
 
 ```bash
-cp .env.example .env                 # GEMINI_API_KEY 입력
+cp .env.example .env                 # ANTHROPIC_API_KEY(또는 GEMINI_API_KEY) 입력
 (cd frontend && npm run build)       # UI 빌드. 처음 한 번, UI를 고친 뒤
 uvicorn backend.main:create_app --factory --reload --env-file .env
 ```
@@ -43,7 +43,9 @@ API:
 
 학습 흐름: `GET /reviews/due` → 원래 질문 출제 → 답안 제출 → 피드백 확인 → (필요하면) 변형 질문 → 답안 제출 → 등급 선택
 
-AI 기능은 `GEMINI_API_KEY` 환경변수가 있어야 동작합니다. 없으면 AI API만 503을 돌려주고 나머지는 그대로 동작합니다. Gemini 무료 등급은 분당 5회·하루 20회이고, 변형 질문은 2번(생성, 난이도 평가), 답안 평가는 1번 씁니다. 원래 질문만 풀면 카드 1장에 1번입니다.
+AI 기능은 `ANTHROPIC_API_KEY`(Claude Haiku 5.5) 또는 `GEMINI_API_KEY` 환경변수가 있어야 동작합니다. 둘 다 있으면 Claude를 씁니다. 둘 다 없으면 AI API만 503을 돌려주고 나머지는 그대로 동작합니다. Gemini 무료 등급은 분당 5회·하루 20회이고, 변형 질문은 2번(생성, 난이도 평가), 답안 평가는 1번 씁니다. 원래 질문만 풀면 카드 1장에 1번입니다.
+
+AI 호출은 모두 `llm_calls`에 기록됩니다(용도, 모델, 토큰, 성공·실패). 하루 호출 상한은 `NETRECALL_LLM_DAILY_LIMIT`(기본 100회)이고 한국 시간 자정에 초기화됩니다. 상한에 닿으면 AI API만 429를 돌려줍니다. 오늘 사용량은 `GET /llm/usage`와 대시보드에서 봅니다.
 - API 문서: http://127.0.0.1:8000/docs
 
 설정은 환경변수로 바꿉니다. [.env.example](.env.example) 참고.

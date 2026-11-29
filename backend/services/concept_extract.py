@@ -94,6 +94,7 @@ def extract_concept(
     others = [k for k in known if k.concept_id != concept_id]
     result = llm.generate(
         system=EXTRACT_SYSTEM, prompt=extract_prompt(parts, others, categories), schema=ConceptExtraction,
+        purpose="extract",
     )
     warnings = list(parts.warnings)
     meta = parts.meta

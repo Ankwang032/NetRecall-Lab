@@ -8,7 +8,7 @@ from backend.models import ReviewCard, ReviewLog
 from backend.models.concept import utcnow
 from backend.services.concept_store import sync_source
 from backend.services.review_service import (
-    CardNotFound, CardNotReviewable, due_cards, submit_review,
+    CardNotFound, CardNotReviewable, due_cards, new_cards, submit_review,
 )
 from integrations.sources.markdown import MarkdownConceptSource
 
@@ -48,14 +48,24 @@ def due_questions(session, now=None):
     return [(c.concept_id, c.question) for c, _ in due_cards(session, now or utcnow())]
 
 
-def test_new_cards_are_due_immediately(session, root):
+def new_questions(session):
+    return [(c.concept_id, c.question) for c, _ in new_cards(session)]
+
+
+def test_new_cards_are_separate_from_due_cards(session, root):
     write(root, "a.md", "NET-001")
     write(root, "b.md", "NET-002")
     sync(session, root)
-    assert len(due_questions(session)) == 6
-    assert due_questions(session, utcnow() - timedelta(hours=1)) == []
-    _, concept = due_cards(session, utcnow())[0]
-    assert concept.id == "NET-001"
+    assert due_questions(session) == []  # 한 번도 학습하지 않은 카드는 복습할 카드가 아니다 (D72)
+    assert len(new_questions(session)) == 6
+    _, concept = new_cards(session)[0]
+    assert concept.id == "NET-001"  # 추가된 순서
+
+    now = utcnow()
+    cid = card_id(session, "NET-001", "Q1")
+    submit_review(session, cid, 1, now)  # 한 번 평가하면 새 카드에서 빠지고 복습할 카드가 된다
+    assert ("NET-001", "Q1") not in new_questions(session)
+    assert due_questions(session, now + timedelta(hours=1)) == [("NET-001", "Q1")]
 
 
 def test_inactive_cards_and_archived_concepts_are_not_due(session, root):
@@ -65,7 +75,7 @@ def test_inactive_cards_and_archived_concepts_are_not_due(session, root):
     write(root, "a.md", "NET-001")  # Q4 제거, Q3 추가
     b.unlink()                       # NET-002 보관
     sync(session, root)
-    assert sorted(due_questions(session)) == [("NET-001", "Q1"), ("NET-001", "Q2"), ("NET-001", "Q3")]
+    assert sorted(new_questions(session)) == [("NET-001", "Q1"), ("NET-001", "Q2"), ("NET-001", "Q3")]
 
 
 def test_review_moves_due_date_and_records_log(session, root):

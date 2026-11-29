@@ -34,13 +34,13 @@ def test_dry_run_checks_without_saving(setup):
     assert not (root / "network" / "ospf.md").exists()
 
 
-def test_save_then_cards_are_due(setup):
+def test_save_then_cards_are_new(setup):
     client, root = setup
     res = client.post("/concepts/files", json={"folder": "network", "files": [{"name": "ospf.md", "content": OSPF}]}).json()
     assert res["saved"] is True and res["sync"]["summary"]["created"] == 1
     assert (root / "network" / "ospf.md").exists()
-    due = [c for c in client.get("/reviews/due").json() if c["concept_id"] == "NET-020"]
-    assert len(due) == 3
+    new = [c for c in client.get("/reviews/new").json() if c["concept_id"] == "NET-020"]
+    assert len(new) == 3
 
 
 def test_invalid_file_is_not_saved(setup):

@@ -60,7 +60,7 @@ def add_evaluation(session, card, score, at, kind="original", missing=()):
 
 def test_empty_database_gives_zeros_and_full_date_ranges(session):
     s = summary(session, NOW)
-    assert s.today == Today(due=0, overdue=0, reviewed=0, concepts=0, cards=0, streak_days=0)
+    assert s.today == Today(due=0, overdue=0, new=0, reviewed=0, concepts=0, cards=0, streak_days=0)
     assert [d.date for d in s.reviews_by_day] == [date(2026, 11, 1) + timedelta(days=i) for i in range(28)]
     assert all(d == DayReviews(d.date, 0, 0, 0, 0) for d in s.reviews_by_day)
     assert s.due_by_day == [DayDue(TODAY + timedelta(days=i), 0) for i in range(7)]
@@ -77,13 +77,15 @@ def test_due_overdue_and_forecast_split_at_kst_midnight(session):
     dues = [kst(11, 27, 23, 50), kst(11, 28, 0, 10), kst(11, 28, 9), kst(11, 30), kst(12, 4), kst(12, 5)]
     for card, due in zip(cards, dues):
         card.due_at = due.astimezone(UTC)
+        card.card_json = {**card.card_json, "last_review": kst(11, 20).astimezone(UTC).isoformat()}  # 한 번 학습함
+    add_concept(session, "NET-004", cards=2)  # 새 카드는 지금이 기한이어도 복습할 카드·복습 예정에 넣지 않는다 (D72)
     inactive = add_concept(session, "NET-002")[0]
     inactive.active = False
     add_concept(session, "NET-003", archived=True)  # 보관된 개념의 카드는 복습할 수 없다
 
     s = summary(session, NOW)
     # 밀린 복습 = 오늘 0시 전에 예정이었던 카드. 0시 10분 카드는 지금 복습할 카드지만 밀리지는 않았다
-    assert (s.today.due, s.today.overdue, s.today.cards, s.today.concepts) == (2, 1, 6, 2)
+    assert (s.today.due, s.today.overdue, s.today.new, s.today.cards, s.today.concepts) == (2, 1, 2, 8, 3)
     assert [d.cards for d in s.due_by_day] == [3, 0, 1, 0, 0, 0, 1]  # 오늘 칸에 밀린 카드도 넣고, 7일째(12/5)는 뺀다
 
 
@@ -193,7 +195,7 @@ def test_weak_concept_signals_and_thresholds(session):
     ]
     assert weak[0].lapses == [Lapse("NET-001 질문 1", 1, kst(11, 27)), Lapse("NET-001 질문 0", 1, kst(11, 20))]
     assert [(e.score, e.missing_points) for e in weak[2].low_evaluations] == [(40, ["다음 홉", "관리 거리"]), (59, ["왕복 경로"])]
-    assert weak[2].last_reviewed_at is None and weak[2].next_due_at == NOW
+    assert weak[2].last_reviewed_at is None and weak[2].next_due_at is None  # 새 카드뿐이라 복습 예정이 없다
 
 
 def test_weak_concepts_order_by_again_then_low_scores_then_oldest_review(session):

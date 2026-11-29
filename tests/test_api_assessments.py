@@ -2,8 +2,10 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from backend.main import create_app
+from backend.models import LLMCall
 from backend.services import ai_prompts as prompts
 from integrations.llm import LLMError
 from tests.fakes import FakeLLM
@@ -28,7 +30,7 @@ def client_with(tmp_path, *responses):
 
 
 def static_routing_card(client):
-    return next(c["card_id"] for c in client.get("/reviews/due").json() if c["concept_id"] == "NET-010")
+    return next(c["card_id"] for c in client.get("/reviews/new").json() if c["concept_id"] == "NET-010")
 
 
 def test_full_learning_cycle(tmp_path):
@@ -75,18 +77,20 @@ def test_original_then_variant_cycle(tmp_path):
 
 def test_original_question_works_without_api_key(tmp_path, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     client = TestClient(create_app(f"sqlite:///{tmp_path / 'api.db'}", SAMPLES))
     client.post("/sync/markdown")
-    card_id = client.get("/reviews/due").json()[0]["card_id"]
+    card_id = client.get("/reviews/new").json()[0]["card_id"]
     assert client.post(f"/cards/{card_id}/questions/original").status_code == 201
     assert client.post("/cards/999/questions/original").status_code == 404
 
 
 def test_ai_endpoints_are_503_without_api_key(tmp_path, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     client = TestClient(create_app(f"sqlite:///{tmp_path / 'api.db'}", SAMPLES))
     client.post("/sync/markdown")
-    card_id = client.get("/reviews/due").json()[0]["card_id"]
+    card_id = client.get("/reviews/new").json()[0]["card_id"]
     assert client.post(f"/cards/{card_id}/questions").status_code == 503
     assert client.post("/questions/1/answers", json={"answer": "답"}).status_code == 503
     assert client.get("/reviews/due").status_code == 200  # 나머지 기능은 동작한다
@@ -114,3 +118,44 @@ def test_unknown_card_and_question_are_404(tmp_path):
 def test_answer_length_is_validated(tmp_path, answer):
     client = client_with(tmp_path)
     assert client.post("/questions/1/answers", json={"answer": answer}).status_code == 422
+
+
+def test_ai_calls_are_recorded_and_limited(tmp_path):
+    llm = FakeLLM(VARIANT, DIFFICULTY, EVALUATION)
+    app = create_app(f"sqlite:///{tmp_path / 'api.db'}", SAMPLES, llm=llm, llm_daily_limit=3)
+    client = TestClient(app)
+    client.post("/sync/markdown")
+    card_id = static_routing_card(client)
+    q = client.post(f"/cards/{card_id}/questions").json()
+    assert client.post(f"/questions/{q['question_id']}/answers", json={"answer": "답"}).status_code == 201
+    with app.state.session_factory() as session:
+        recorded = [(c.purpose, c.prompt_version, c.status) for c in session.scalars(select(LLMCall).order_by(LLMCall.id))]
+    assert recorded == [(p, prompts.PROMPT_VERSION, "ok") for p in ("variant", "difficulty", "evaluate")]
+
+    usage = client.get("/llm/usage").json()
+    assert usage["limit"] == 3
+    assert {k: usage["today"][k] for k in ("calls", "input_tokens", "output_tokens")} == {
+        "calls": 3, "input_tokens": 300, "output_tokens": 60}
+    assert len(usage["days"]) == 7 and usage["days"][-1] == usage["today"]
+    assert client.get("/dashboard/summary").json()["llm"] == usage
+
+    res = client.post(f"/questions/{q['question_id']}/answers", json={"answer": "다시"})
+    assert (res.status_code, res.json()["detail"]) == (429, "오늘 AI 호출 한도(3회)를 다 썼습니다. 한국 시간 자정에 초기화됩니다.")
+    assert len(llm.calls) == 3  # 상한에 닿은 요청은 LLM을 부르지 않는다
+    assert client.get("/reviews/due").status_code == 200  # 나머지 기능은 동작한다
+
+
+def test_failed_ai_call_is_recorded(tmp_path):
+    client = client_with(tmp_path, LLMError("응답 없음"))
+    res = client.post(f"/cards/{static_routing_card(client)}/questions")
+    assert res.status_code == 502
+    assert client.get("/llm/usage").json()["today"]["calls"] == 1  # 저장된 질문은 없어도 호출은 남는다
+
+
+def test_usage_is_readable_without_api_key(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("NETRECALL_LLM_DAILY_LIMIT", "40")
+    client = TestClient(create_app(f"sqlite:///{tmp_path / 'api.db'}", SAMPLES))
+    usage = client.get("/llm/usage").json()
+    assert (usage["limit"], usage["today"]["calls"]) == (40, 0)

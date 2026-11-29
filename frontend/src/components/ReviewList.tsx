@@ -1,4 +1,4 @@
-import { CaretRightIcon, CheckCircleIcon, FilePlusIcon, PlayIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, CheckCircleIcon, FilePlusIcon, PlayIcon, SparkleIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import type { DueCard, SyncResponse } from "@/api";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -10,6 +10,7 @@ import { todayKst } from "@/lib/format";
 
 type Props = {
   cards: DueCard[] | null;
+  newCards: DueCard[] | null; // 한 번도 학습하지 않은 카드. 복습 목록과 따로 시작한다 (D72)
   topic: string | null; // 고른 카테고리. null이면 전체, ""는 카테고리 없는 개념
   onTopic: (topic: string | null) => void;
   error: string | null;
@@ -18,7 +19,7 @@ type Props = {
   onUpload: () => void;
 };
 
-export function ReviewList({ cards, topic, onTopic, error, syncIssues, onStart, onUpload }: Props) {
+export function ReviewList({ cards, newCards, topic, onTopic, error, syncIssues, onStart, onUpload }: Props) {
   const topics = countTopics(cards ?? []);
   // 고른 주제의 카드를 다 복습해 목록에서 사라졌으면 전체를 보여 준다
   const active = topic !== null && topics.some((t) => t.key === topic) ? topic : null;
@@ -54,6 +55,7 @@ export function ReviewList({ cards, topic, onTopic, error, syncIssues, onStart, 
       )}
 
       {syncIssues && <SyncIssues result={syncIssues} />}
+      {newCards && newCards.length > 0 && <NewCards cards={newCards} onStart={onStart} />}
       {error && (
         <Alert variant="destructive">
           <WarningCircleIcon aria-hidden />
@@ -71,12 +73,16 @@ export function ReviewList({ cards, topic, onTopic, error, syncIssues, onStart, 
             <div>
               <p className="font-medium">지금 복습할 카드가 없습니다</p>
               <p className="mt-1 text-sm text-muted-foreground">
-                새 개념 파일을 추가하거나, 개념 폴더의 파일을 고쳤다면 동기화하세요.
+                {newCards && newCards.length > 0
+                  ? "한 번 학습한 카드는 다음 복습할 날이 되면 여기에 나옵니다."
+                  : "새 개념 파일을 추가하거나, 개념 폴더의 파일을 고쳤다면 동기화하세요."}
               </p>
             </div>
-            <Button variant="outline" onClick={onUpload}>
-              <FilePlusIcon aria-hidden /> 개념 추가
-            </Button>
+            {!(newCards && newCards.length > 0) && (
+              <Button variant="outline" onClick={onUpload}>
+                <FilePlusIcon aria-hidden /> 개념 추가
+              </Button>
+            )}
           </CardContent>
         </Card>
       ) : (
@@ -109,6 +115,23 @@ export function ReviewList({ cards, topic, onTopic, error, syncIssues, onStart, 
         </div>
       )}
     </div>
+  );
+}
+
+// 새 카드: 원할 때 따로 시작한다. 한 번 평가하면 다음부터 복습 목록에 나온다
+function NewCards({ cards, onStart }: { cards: DueCard[]; onStart: (pool: DueCard[]) => void }) {
+  const concepts = new Set(cards.map((c) => c.concept_id)).size;
+  return (
+    <Card role="region" className="flex-row flex-wrap items-center gap-3 px-4 py-3" aria-label="새 카드">
+      <SparkleIcon weight="duotone" className="size-6 shrink-0 text-primary" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">새 카드 {cards.length}장 · 개념 {concepts}개</p>
+        <p className="text-sm text-muted-foreground">아직 한 번도 학습하지 않은 카드입니다. 복습할 카드에는 넣지 않습니다.</p>
+      </div>
+      <Button variant="outline" onClick={() => onStart(cards)}>
+        <PlayIcon aria-hidden /> 새 카드 학습
+      </Button>
+    </Card>
   );
 }
 

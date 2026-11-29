@@ -37,6 +37,11 @@ def review(
     return ReviewResult(card_json=card.to_dict(), due_at=card.due, log_json=log.to_dict())
 
 
+def is_new(card_json: dict) -> bool:
+    """한 번도 복습하지 않은 카드."""
+    return Card.from_dict(card_json).last_review is None
+
+
 def stage(card_json: dict, mature_days: float) -> str:
     """학습 단계: new(아직 복습하지 않음) | learning(Learning·Relearning) | review | mature(기억 안정성 mature_days일 이상)."""
     card = Card.from_dict(card_json)

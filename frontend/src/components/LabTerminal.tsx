@@ -39,10 +39,14 @@ export default function LabTerminal({ runId, node, shell, active }: Props) {
     const resized = terminal.onResize(({ cols, rows }) => send({ type: "resize", cols, rows }));
     const observer = new ResizeObserver(() => box.current?.offsetParent && fit.fit()); // 숨긴 탭은 건너뛴다
     observer.observe(box.current!);
+    // 테마를 바꾸면(<html class="dark">) 터미널 색도 다시 읽는다
+    const themeObserver = new MutationObserver(() => { terminal.options.theme = themeFromTokens(); });
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => {
       input.dispose();
       resized.dispose();
       observer.disconnect();
+      themeObserver.disconnect();
       terminal.dispose();
     };
   }, []);

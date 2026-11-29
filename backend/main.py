@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.api.assessments import router as assessments_router
@@ -18,15 +18,18 @@ from backend.api.concepts import router as concepts_router
 from backend.api.dashboard import router as dashboard_router
 from backend.api.lab_terminal import router as lab_terminal_router
 from backend.api.labs import router as labs_router
+from backend.api.llm import router as llm_router
 from backend.api.notion import router as notion_router
 from backend.api.reviews import router as reviews_router
 from backend.database import init_db, make_engine, make_session_factory
 from backend.models.concept import utcnow
 from backend.services.lab_service import cleanup_orphans
 from backend.services.lab_terminal import Tickets
+from backend.services.llm_usage import DEFAULT_DAILY_LIMIT, LLMLimitReached, TrackedLLM
 from integrations.labs.base import LabRuntime, LabRuntimeError
 from integrations.labs.containerlab.runtime import containerlab_from_env
-from integrations.llm import LLMClient
+from integrations.llm import LLMProvider
+from integrations.llm.claude import claude_from_env
 from integrations.llm.gemini import gemini_from_env
 from integrations.sources.notion import NotionClient, notion_from_env
 
@@ -40,12 +43,13 @@ log = logging.getLogger(__name__)
 def create_app(
     database_url: str | None = None,
     concepts_dir: str | Path | None = None,
-    llm: LLMClient | None = None,
+    llm: LLMProvider | None = None,
     frontend_dir: str | Path | None = None,
     notion: NotionClient | None = None,
     notion_database: str | None = None,
     lab_runtime: LabRuntime | None = None,
     scenarios_dir: str | Path | None = None,
+    llm_daily_limit: int | None = None,
 ) -> FastAPI:
     engine = make_engine(database_url)
     init_db(engine)
@@ -68,8 +72,13 @@ def create_app(
     app.state.concepts_dir = Path(
         concepts_dir or os.environ.get("NETRECALL_CONCEPTS_DIR", DEFAULT_CONCEPTS_DIR)
     ).expanduser()
-    # GEMINI_API_KEY가 없으면 None: AI 기능만 503이고 나머지는 동작한다
-    app.state.llm = llm or gemini_from_env()
+    # ANTHROPIC_API_KEY가 있으면 Claude, 없으면 Gemini. 둘 다 없으면 None: AI 기능만 503이고 나머지는 동작한다
+    provider = llm or claude_from_env() or gemini_from_env()
+    # 하루 호출 상한. 상한에 닿으면 AI API만 429다 (설계서 §C)
+    app.state.llm_daily_limit = llm_daily_limit or int(
+        os.environ.get("NETRECALL_LLM_DAILY_LIMIT") or DEFAULT_DAILY_LIMIT)
+    app.state.llm = (TrackedLLM(provider, app.state.session_factory, app.state.llm_daily_limit)
+                     if provider else None)
     # NOTION_TOKEN이 없으면 None: Notion 가져오기 API만 503이다
     app.state.notion = notion or notion_from_env()
     # 동기화할 Notion 데이터베이스 주소나 id. 없으면 POST /sync/notion만 503이다
@@ -80,6 +89,10 @@ def create_app(
     # 웹 터미널: 1회용 발급표와 열린 터미널 수 (프로세스 메모리)
     app.state.terminal_tickets = Tickets()
     app.state.terminal_count = 0
+
+    @app.exception_handler(LLMLimitReached)
+    async def llm_limit_reached(request: Request, exc: LLMLimitReached) -> JSONResponse:
+        return JSONResponse(status_code=429, content={"detail": str(exc)})
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -92,6 +105,7 @@ def create_app(
     app.include_router(labs_router)
     app.include_router(lab_terminal_router)
     app.include_router(dashboard_router)
+    app.include_router(llm_router)
 
     # 빌드된 UI(frontend에서 npm run build)가 있으면 /에서 보여 준다. 위 API 경로가 먼저 매칭된다
     ui_dir = Path(frontend_dir or DEFAULT_FRONTEND_DIR)

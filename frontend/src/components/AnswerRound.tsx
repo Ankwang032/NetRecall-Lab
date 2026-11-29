@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import { clearDraft, loadDraft, saveDraft } from "@/lib/draft";
 
 // relative_difficulty(-2~2) + 2 를 인덱스로 쓴다
 const DIFFICULTY = ["훨씬 쉬움", "쉬움", "비슷함", "어려움", "훨씬 어려움"];
@@ -19,13 +20,16 @@ type Props = {
   label: string;
   question: string;
   difficulty?: { value: number; reason: string };
+  draftKey: string; // 쓰던 답안을 임시 저장할 키 (lib/draft)
   submit: (answer: string) => Promise<Evaluation>;
   onEvaluated: () => void;
 };
 
-// 질문 하나에 답하고 AI 평가를 받는 단계. 평가가 실패해도 쓴 답안은 지우지 않는다
-export function AnswerRound({ step, label, question, difficulty, submit, onEvaluated }: Props) {
-  const [answer, setAnswer] = useState("");
+// 질문 하나에 답하고 AI 평가를 받는 단계. 평가가 실패해도 쓴 답안은 지우지 않는다.
+// 쓰던 답안은 임시 저장해, 새로고침한 뒤 같은 질문을 다시 열면 이어 쓴다
+export function AnswerRound({ step, label, question, difficulty, draftKey, submit, onEvaluated }: Props) {
+  const [answer, setAnswer] = useState(() => loadDraft(draftKey));
+  const [restored] = useState(() => answer !== "");
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +42,7 @@ export function AnswerRound({ step, label, question, difficulty, submit, onEvalu
     setError(null);
     try {
       setEvaluation(await submit(answer));
+      clearDraft(draftKey);
       onEvaluated();
     } catch (err) {
       setError(errorMessage(err));
@@ -78,13 +83,17 @@ export function AnswerRound({ step, label, question, difficulty, submit, onEvalu
               rows={7}
               maxLength={10000}
               value={answer}
-              onChange={(e) => setAnswer(e.target.value)}
+              onChange={(e) => {
+                setAnswer(e.target.value);
+                saveDraft(draftKey, e.target.value);
+              }}
               readOnly={busy}
               aria-describedby={hintId}
               className="min-h-40 text-base leading-relaxed"
             />
             <div className="flex flex-wrap items-center gap-3">
               <p id={hintId} className="text-xs text-muted-foreground">
+                {restored && "전에 쓰던 답안을 불러왔습니다. "}
                 AI가 정확성·완전성·논리성·기술적 타당성·응용력을 평가합니다
               </p>
               <Button type="submit" size="lg" className="ml-auto" disabled={busy || answer.trim() === ""}>

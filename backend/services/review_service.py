@@ -19,14 +19,25 @@ class CardNotReviewable(ValueError):
 
 
 def due_cards(session: Session, now: datetime) -> list[tuple[ReviewCard, Concept]]:
-    """지금 복습할 카드. 기한이 오래된 것부터."""
+    """지금 복습할 카드. 기한이 오래된 것부터. 한 번도 학습하지 않은 새 카드는 넣지 않는다(new_cards, D72)."""
     rows = session.execute(
         select(ReviewCard, Concept)
         .join(Concept, ReviewCard.concept_id == Concept.id)
         .where(ReviewCard.active.is_(True), Concept.archived.is_(False), ReviewCard.due_at <= now)
         .order_by(ReviewCard.due_at, ReviewCard.id)
     )
-    return [tuple(row) for row in rows]
+    return [(card, concept) for card, concept in rows if not fsrs.is_new(card.card_json)]
+
+
+def new_cards(session: Session) -> list[tuple[ReviewCard, Concept]]:
+    """한 번도 학습하지 않은 카드. 따로 시작한다. 한 번 평가하면 복습할 카드로 넘어간다. 추가된 순서."""
+    rows = session.execute(
+        select(ReviewCard, Concept)
+        .join(Concept, ReviewCard.concept_id == Concept.id)
+        .where(ReviewCard.active.is_(True), Concept.archived.is_(False))
+        .order_by(ReviewCard.id)
+    )
+    return [(card, concept) for card, concept in rows if fsrs.is_new(card.card_json)]
 
 
 def submit_review(session: Session, card_id: int, rating: int, now: datetime) -> ReviewLog:

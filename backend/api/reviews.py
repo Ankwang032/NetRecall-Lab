@@ -12,7 +12,7 @@ from backend.api.deps import get_session
 from backend.core.time import to_kst
 from backend.models.concept import utcnow
 from backend.services.review_service import (
-    CardNotFound, CardNotReviewable, due_cards, submit_review,
+    CardNotFound, CardNotReviewable, due_cards, new_cards, submit_review,
 )
 
 router = APIRouter(prefix="/reviews")
@@ -42,11 +42,19 @@ class ReviewResponse(BaseModel):
 
 @router.get("/due")
 def list_due(session: SessionDep) -> list[DueCard]:
-    return [
-        DueCard(card_id=card.id, concept_id=concept.id, concept_title=concept.title, category=concept.category,
-                question=card.question, due_at=to_kst(card.due_at))
-        for card, concept in due_cards(session, utcnow())
-    ]
+    """지금 복습할 카드. 새 카드는 GET /reviews/new로 따로 준다."""
+    return [_due_card(card, concept) for card, concept in due_cards(session, utcnow())]
+
+
+@router.get("/new")
+def list_new(session: SessionDep) -> list[DueCard]:
+    """한 번도 학습하지 않은 카드."""
+    return [_due_card(card, concept) for card, concept in new_cards(session)]
+
+
+def _due_card(card, concept) -> DueCard:
+    return DueCard(card_id=card.id, concept_id=concept.id, concept_title=concept.title, category=concept.category,
+                   question=card.question, due_at=to_kst(card.due_at))
 
 
 @router.post("")

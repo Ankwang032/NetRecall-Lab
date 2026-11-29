@@ -6,7 +6,7 @@ import os
 from google import genai
 from google.genai import errors, types
 
-from . import LLMError, T
+from . import Generated, LLMError, T
 
 DEFAULT_MODEL = "gemini-3.6-flash"
 # 개념 추출 한 번이 50초를 넘기도 해서(2026-11-21, gemini-3.6-flash) 60초에서 늘렸다
@@ -18,7 +18,7 @@ class GeminiClient:
         self.model = model
         self._client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=TIMEOUT_MS))
 
-    def generate(self, *, system: str, prompt: str, schema: type[T]) -> T:
+    def complete(self, *, system: str, prompt: str, schema: type[T]) -> Generated[T]:
         config = types.GenerateContentConfig(
             system_instruction=system,
             response_mime_type="application/json",
@@ -29,7 +29,8 @@ class GeminiClient:
             response = self._client.models.generate_content(
                 model=self.model, contents=prompt, config=config,
             )
-            return schema.model_validate_json(response.text or "")
+            # 사용량은 비워 둔다(설계서 §C: Gemini는 전환 뒤 정리 대상)
+            return Generated(schema.model_validate_json(response.text or ""), None)
         except errors.APIError as exc:
             if exc.code == 429:  # 한도 초과. 원문 JSON은 길어서 화면에 그대로 내보내지 않는다
                 raise LLMError(_quota_message(exc)) from exc

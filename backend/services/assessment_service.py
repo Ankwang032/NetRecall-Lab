@@ -48,12 +48,12 @@ def generate_question(session: Session, llm: LLMClient, card_id: int, now: datet
 
         variant = llm.generate(
             system=prompts.VARIANT_SYSTEM, prompt=prompts.variant_prompt(context, base),
-            schema=prompts.VariantQuestion,
+            schema=prompts.VariantQuestion, purpose="variant", prompt_version=prompts.PROMPT_VERSION,
         )
         difficulty = llm.generate(
             system=prompts.DIFFICULTY_SYSTEM,
             prompt=prompts.difficulty_prompt(context, base, variant.question),
-            schema=prompts.DifficultyAssessment,
+            schema=prompts.DifficultyAssessment, purpose="difficulty", prompt_version=prompts.PROMPT_VERSION,
         )
 
         question = Question(
@@ -89,7 +89,7 @@ def evaluate_answer(
         result = llm.generate(
             system=prompts.EVALUATION_SYSTEM,
             prompt=prompts.evaluation_prompt(context, base, asked, answer, labs),
-            schema=prompts.AnswerEvaluation,
+            schema=prompts.AnswerEvaluation, purpose="evaluate", prompt_version=prompts.PROMPT_VERSION,
         )
         if result.recommended_lab not in labs:  # 개념에 연결되지 않은 실습은 버린다
             result = result.model_copy(update={"recommended_lab": None})

@@ -73,7 +73,9 @@ function mockApi(routes: Record<string, Route>) {
       const route = `${init?.method ?? "GET"} ${path}`;
       const body = init?.body ? JSON.parse(init.body as string) : undefined;
       calls.push({ route, body });
-      const [status, data] = routes[route]?.(body) ?? [404, { detail: `없는 경로: ${route}` }];
+      // 새 카드는 따로 적지 않은 테스트에서는 없는 것으로 본다
+      const fallback: [number, unknown] = route === "GET /reviews/new" ? [200, []] : [404, { detail: `없는 경로: ${route}` }];
+      const [status, data] = routes[route]?.(body) ?? fallback;
       return new Response(JSON.stringify(data), { status });
     }),
   );
@@ -86,6 +88,33 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/"); // 다음 테스트는 첫 화면에서 시작한다
+  localStorage.clear();
+  document.documentElement.classList.remove("dark");
+});
+
+test("사이드바의 테마 버튼은 시스템 → 라이트 → 다크 순서로 바꾸고, 고른 값을 저장한다", async () => {
+  mockApi({ "GET /reviews/due": () => [200, []] });
+  const user = userEvent.setup();
+  const html = document.documentElement;
+  render(<App />);
+
+  const button = await screen.findByRole("button", { name: /^테마: 시스템/ });
+  expect(html.classList.contains("dark")).toBe(false); // 테스트의 시스템 설정은 라이트
+  await user.click(button);
+  expect(screen.getByRole("button", { name: /^테마: 라이트/ })).toBeTruthy();
+  expect(html.classList.contains("dark")).toBe(false);
+  expect(localStorage.getItem("netrecall-theme")).toBe("light");
+  await user.click(screen.getByRole("button", { name: /^테마: 라이트/ }));
+  expect(html.classList.contains("dark")).toBe(true);
+  expect(localStorage.getItem("netrecall-theme")).toBe("dark");
+
+  cleanup(); // 다시 열어도 고른 테마가 남는다
+  render(<App />);
+  expect(await screen.findByRole("button", { name: /^테마: 다크/ })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /^테마: 다크/ }));
+  expect(screen.getByRole("button", { name: /^테마: 시스템/ })).toBeTruthy();
+  expect(localStorage.getItem("netrecall-theme")).toBeNull();
+  expect(html.classList.contains("dark")).toBe(false);
 });
 
 test("원래 질문 → AI 평가 → 변형 질문 → AI 평가 → 등급 → 다음 카드", async () => {
@@ -129,6 +158,26 @@ test("원래 질문 → AI 평가 → 변형 질문 → AI 평가 → 등급 →
   expect(calls.find((c) => c.route === "POST /questions/3/answers")?.body).toEqual({ answer: "1차 답안" });
   expect(calls.find((c) => c.route === "POST /questions/4/answers")?.body).toEqual({ answer: "2차 답안" });
   expect(calls.find((c) => c.route === "POST /reviews")?.body).toEqual({ card_id: 7, rating: 3 });
+});
+
+test("한 번도 학습하지 않은 새 카드는 복습 목록과 따로 보여 주고, '새 카드 학습'으로 시작한다", async () => {
+  const basics = { ...CARD, card_id: 9, concept_id: "NET-005", concept_title: "IP 주소", question: "서브넷이란?" };
+  const calls = mockApi({ "GET /reviews/due": () => [200, []], "GET /reviews/new": () => [200, [CARD, CARD2, basics]] });
+  const user = userEvent.setup();
+  render(<App />);
+
+  const section = await screen.findByRole("region", { name: "새 카드" });
+  expect(within(section).getByText("새 카드 3장 · 개념 2개")).toBeTruthy();
+  expect(screen.getByText("지금 복습할 카드가 없습니다")).toBeTruthy(); // 새 카드는 복습할 카드가 아니다
+  expect(screen.queryByText(CARD.question)).toBeNull();
+
+  await user.click(within(section).getByRole("button", { name: "새 카드 학습" }));
+  expect(screen.getByRole("heading", { name: CARD.question })).toBeTruthy();
+  expect(screen.getByText("1 / 3")).toBeTruthy();
+
+  await user.click(screen.getByRole("button", { name: "목록" }));
+  await screen.findByRole("region", { name: "새 카드" });
+  expect(count(calls, "GET /reviews/new")).toBe(2); // 학습을 마치면 새 카드도 다시 불러온다
 });
 
 test("주제(카테고리)를 고르면 그 주제의 카드만 학습하고, 돌아와도 고른 주제가 남는다", async () => {
@@ -209,6 +258,40 @@ test("평가가 실패하면 답안을 남겨 두고, 다시 내도 원래 질�
   await user.click(screen.getByRole("button", { name: "답안 제출" }));
   expect(await screen.findByText("왕복 경로 누락")).toBeTruthy();
   expect(count(calls, "POST /cards/7/questions/original")).toBe(1);
+});
+
+test("쓰던 답안은 임시 저장되어 새로고침 뒤에도 이어 쓰고, 제출에 성공하면 지운다", async () => {
+  let attempts = 0;
+  mockApi({
+    "GET /reviews/due": () => [200, [CARD, CARD2]],
+    "POST /cards/7/questions/original": () => [201, ORIGINAL],
+    "POST /questions/3/answers": () => (++attempts === 1 ? [502, { detail: "과부하" }] : [201, EVALUATION]),
+    "POST /cards/7/questions": () => [201, VARIANT],
+  });
+  const user = userEvent.setup();
+  render(<App />);
+
+  await user.click(await screen.findByRole("button", { name: CARD.question }));
+  expect(screen.queryByText(/전에 쓰던 답안을 불러왔습니다/)).toBeNull();
+  await user.type(screen.getByLabelText("내 답안"), "쓰던 답안");
+  await user.click(screen.getByRole("button", { name: "답안 제출" }));
+  await screen.findByRole("alert"); // 평가가 실패해도 임시 저장은 남는다
+  expect(localStorage.getItem("netrecall-draft:card:7")).toBe("쓰던 답안");
+
+  cleanup(); // 새로고침
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: CARD.question }));
+  expect((screen.getByLabelText("내 답안") as HTMLTextAreaElement).value).toBe("쓰던 답안");
+  expect(screen.getByText(/전에 쓰던 답안을 불러왔습니다/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "답안 제출" }));
+  expect(await screen.findByText("왕복 경로 누락")).toBeTruthy();
+  expect(localStorage.getItem("netrecall-draft:card:7")).toBeNull();
+
+  // 변형 질문의 답안은 질문 id로 저장한다. 다른 카드의 답안과 섞이지 않는다
+  await user.click(screen.getByRole("button", { name: "변형 질문 받기" }));
+  await user.type(await screen.findByLabelText("내 답안"), "2차");
+  expect(localStorage.getItem("netrecall-draft:question:4")).toBe("2차");
+  expect(localStorage.getItem("netrecall-draft:card:8")).toBeNull();
 });
 
 test("동기화 결과를 알리고 읽지 못한 파일을 보여 준 뒤 목록을 다시 불러온다", async () => {
@@ -839,7 +922,7 @@ test("없는 개념은 알린다", async () => {
 
 const day = (n: number) => `2026-${n > 30 ? "12" : "11"}-${String(n > 30 ? n - 30 : n).padStart(2, "0")}`;
 const SUMMARY = {
-  today: { due: 2, overdue: 1, reviewed: 3, concepts: 2, cards: 5, streak_days: 4 },
+  today: { due: 2, overdue: 1, new: 0, reviewed: 3, concepts: 2, cards: 5, streak_days: 4 },
   reviews_by_day: Array.from({ length: 28 }, (_, i) => ({ date: day(i + 1), again: 0, hard: 0, good: i === 20 ? 2 : 0, easy: 0 }))
     .map((d, i) => (i === 27 ? { ...d, again: 1, hard: 1, good: 1 } : d)),
   due_by_day: [2, 0, 1, 0, 0, 0, 0].map((cards, i) => ({ date: day(28 + i), cards })),
@@ -884,6 +967,14 @@ const SUMMARY = {
     },
     { scenario_id: "LAB-002", title: "정적 라우팅", runs: 0, last_run: null },
   ],
+  llm: {
+    limit: 100,
+    today: { date: day(28), calls: 85, input_tokens: 152300, output_tokens: 20400 },
+    days: [
+      ...Array.from({ length: 6 }, (_, i) => ({ date: day(22 + i), calls: i === 5 ? 4 : 0, input_tokens: i === 5 ? 6000 : 0, output_tokens: i === 5 ? 900 : 0 })),
+      { date: day(28), calls: 85, input_tokens: 152300, output_tokens: 20400 },
+    ],
+  },
 };
 const ROUTING_DUE = [{ ...CARD, category: "라우팅" }, { ...CARD2, category: "라우팅" }];
 
@@ -903,7 +994,7 @@ test("대시보드는 사이드바로 열고, 지표·차트·취약 개념·실
   expect(screen.getByLabelText("최근 7일 오답률 25% (4번 중 1번)")).toBeTruthy();
   expect(screen.getByLabelText("11/1~11/7 복습 기록 없음")).toBeTruthy();
   expect(screen.getByLabelText("전체 5장: 익숙함 1, 복습 중 1, 학습 중 1, 새 카드 2")).toBeTruthy();
-  expect(screen.getAllByText("표로 보기")).toHaveLength(4); // 카테고리별 오답률은 줄마다 값을 글자로 쓴다
+  expect(screen.getAllByText("표로 보기")).toHaveLength(5); // 카테고리별 오답률은 줄마다 값을 글자로 쓴다
 
   // 카테고리별 오답률은 높은 순 (Again·Hard 비율)
   const rates = within(screen.getByRole("region", { name: "카테고리별 오답률" })).getAllByLabelText(/오답률/);
@@ -921,6 +1012,12 @@ test("대시보드는 사이드바로 열고, 지표·차트·취약 개념·실
   expect(labs.getByText("2번째 검증에 통과 · 12분 걸림")).toBeTruthy();
   expect(labs.getByText("아직 해 보지 않았습니다")).toBeTruthy();
   expect(labs.getAllByRole("link", { name: /실습 열기/ }).map((a) => a.getAttribute("href"))).toEqual(["/labs?start=LAB-001", "/labs?start=LAB-002"]);
+
+  // AI 사용량: 오늘 호출과 상한(80% 이상이면 경고 색), 최근 7일 토큰
+  expect(screen.getAllByText("85 / 100회")[0].className).toContain("text-warning"); // [1]은 풍선
+  expect(screen.getByLabelText("오늘 AI 호출 85회, 상한 100회")).toBeTruthy();
+  expect(screen.getByLabelText("11월 28일 (토) 호출 85회, 토큰 입력 152,300, 출력 20,400")).toBeTruthy();
+  expect(screen.getByLabelText("11월 27일 (금) 호출 4회, 토큰 입력 6,000, 출력 900")).toBeTruthy();
 });
 
 test("대시보드에서 전체·카테고리·취약 개념의 학습을 바로 시작하고, 마치면 대시보드로 돌아온다", async () => {
@@ -951,7 +1048,7 @@ test("대시보드에서 전체·카테고리·취약 개념의 학습을 바로
 test("기록이 없으면 대시보드는 빈 상태를 알리고 시작 버튼을 막는다", async () => {
   const empty = {
     ...SUMMARY,
-    today: { due: 0, overdue: 0, reviewed: 0, concepts: 1, cards: 3, streak_days: 0 },
+    today: { due: 0, overdue: 0, new: 3, reviewed: 0, concepts: 1, cards: 3, streak_days: 0 },
     reviews_by_day: SUMMARY.reviews_by_day.map((d) => ({ ...d, again: 0, hard: 0, good: 0, easy: 0 })),
     due_by_day: SUMMARY.due_by_day.map((d) => ({ ...d, cards: 0 })),
     errors_by_week: SUMMARY.errors_by_week.map((w) => ({ ...w, reviews: 0, wrong: 0 })),
@@ -959,6 +1056,8 @@ test("기록이 없으면 대시보드는 빈 상태를 알리고 시작 버튼�
     categories: [{ category: null, stages: { new: 3, learning: 0, review: 0, mature: 0 }, reviews: 0, wrong: 0 }],
     weak_concepts: [],
     labs: [],
+    llm: { ...SUMMARY.llm, today: { ...SUMMARY.llm.today, calls: 0, input_tokens: 0, output_tokens: 0 },
+      days: SUMMARY.llm.days.map((d) => ({ ...d, calls: 0, input_tokens: 0, output_tokens: 0 })) },
   };
   mockApi({ "GET /reviews/due": () => [200, []], "GET /dashboard/summary": () => [200, empty] });
   window.history.pushState(null, "", "/dashboard");
@@ -968,6 +1067,9 @@ test("기록이 없으면 대시보드는 빈 상태를 알리고 시작 버튼�
   expect(screen.getByText("앞으로 7일 동안 복습할 카드가 없습니다.")).toBeTruthy();
   expect(screen.getByText("기준에 걸린 개념이 없습니다.")).toBeTruthy();
   expect(screen.getByText("밀린 복습 없음")).toBeTruthy();
+  expect(screen.getByText("새 카드 3장은 오늘의 복습에서 따로 시작")).toBeTruthy();
+  expect(screen.getByText("최근 7일 동안 AI 호출이 없습니다.")).toBeTruthy();
+  expect(screen.getAllByText("0 / 100회")[0].className).not.toContain("text-warning");
   expect(screen.queryByRole("button", { name: /학습 시작/ })).toBeNull();
   const none = screen.getAllByRole("button", { name: /지금 복습할 카드 없음/ });
   expect(none.map((b) => b.getAttribute("aria-label"))).toEqual(["분류 없음 지금 복습할 카드 없음", "전체 지금 복습할 카드 없음", "분류 없음 지금 복습할 카드 없음"]);

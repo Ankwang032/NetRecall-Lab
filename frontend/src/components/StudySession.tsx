@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { draftKey } from "@/lib/draft";
 import { formatKst } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -81,6 +82,7 @@ function CardStudy({ card, onRated }: { card: DueCard; onRated: (r: ReviewResult
         step="1차"
         label="원래 질문"
         question={card.question}
+        draftKey={draftKey.card(card.card_id)}
         submit={submitOriginal}
         onEvaluated={() => setFirstDone(true)}
       />
@@ -119,6 +121,7 @@ function CardStudy({ card, onRated }: { card: DueCard; onRated: (r: ReviewResult
               ? undefined
               : { value: variant.relative_difficulty, reason: variant.difficulty_reason ?? "" }
           }
+          draftKey={draftKey.question(variant.question_id)}
           submit={(answer) => api.submitAnswer(variant.question_id, answer)}
           onEvaluated={() => {}}
         />

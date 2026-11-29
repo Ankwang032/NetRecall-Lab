@@ -41,7 +41,7 @@ def stub(monkeypatch):
 
 def test_sends_system_prompt_and_json_schema(stub):
     client = stub('{"value": 3}')
-    assert client.generate(system="역할", prompt="질문", schema=Answer) == Answer(value=3)
+    assert client.complete(system="역할", prompt="질문", schema=Answer).value == Answer(value=3)
     kwargs = stub.holder["models"].kwargs
     assert (kwargs["model"], kwargs["contents"]) == ("test-model", "질문")
     config = kwargs["config"]
@@ -53,12 +53,12 @@ def test_sends_system_prompt_and_json_schema(stub):
 @pytest.mark.parametrize("text", ["not json", '{"value": 11}', "", None])
 def test_invalid_response_raises_llm_error(stub, text):
     with pytest.raises(LLMError):
-        stub(text).generate(system="", prompt="", schema=Answer)
+        stub(text).complete(system="", prompt="", schema=Answer)
 
 
 def test_api_failure_raises_llm_error(stub):
     with pytest.raises(LLMError, match="연결 끊김"):
-        stub(ConnectionError("연결 끊김")).generate(system="", prompt="", schema=Answer)
+        stub(ConnectionError("연결 끊김")).complete(system="", prompt="", schema=Answer)
 
 
 def quota_error(quota_id):
@@ -74,7 +74,7 @@ def quota_error(quota_id):
 ])
 def test_quota_error_is_short_message(stub, quota_id, expected):
     with pytest.raises(LLMError) as info:
-        stub(quota_error(quota_id)).generate(system="", prompt="", schema=Answer)
+        stub(quota_error(quota_id)).complete(system="", prompt="", schema=Answer)
     assert expected in str(info.value)
     assert "RESOURCE_EXHAUSTED" not in str(info.value)  # 원문 JSON을 화면에 내보내지 않는다
 
@@ -86,7 +86,7 @@ def test_quota_error_is_short_message(stub, quota_id, expected):
 def test_server_error_is_short_message(stub, code, status, expected):
     error = errors.ServerError(code, {"error": {"code": code, "message": "원문 메시지", "status": status}})
     with pytest.raises(LLMError) as info:
-        stub(error).generate(system="", prompt="", schema=Answer)
+        stub(error).complete(system="", prompt="", schema=Answer)
     assert expected in str(info.value) and "잠시 뒤에 다시 시도" in str(info.value)
     assert status not in str(info.value)
 

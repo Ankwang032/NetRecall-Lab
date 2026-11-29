@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { FlaskIcon, PlayIcon, WarningCircleIcon, WarningIcon } from "@phosphor-icons/react";
+import { FlaskIcon, PlayIcon, SparkleIcon, WarningCircleIcon, WarningIcon } from "@phosphor-icons/react";
 import { Link } from "react-router";
 import { api, errorMessage, type DashboardSummary, type DueCard, type Stages, type WeakConcept } from "@/api";
 import { ColumnChart, Legend, Meter, StackedBar, TableView, TipRows, type Segment } from "@/components/DashboardCharts";
@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { todayKst } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 type Props = {
   cards: DueCard[] | null;              // 지금 복습할 카드. 학습 세션은 이 카드로만 연다 (D59)
@@ -73,6 +74,7 @@ export function DashboardPage({ cards, onStart, onRefresh }: Props) {
           <StagesCard data={data} start={start} />
           <WeakCard data={data} start={start} />
           <LabsCard labs={data.labs} />
+          <LlmCard usage={data.llm} />
         </>
       )}
     </div>
@@ -113,7 +115,8 @@ function Tiles({ today }: { today: DashboardSummary["today"] }) {
       <Tile label="오늘 복습한 카드" value={today.reviewed} unit="장" />
       <Tile label="연속 학습" value={today.streak_days} unit="일"
         note={today.streak_days > 0 && today.reviewed === 0 ? "오늘 복습하면 이어집니다" : undefined} />
-      <Tile label="개념 · 카드" value={today.concepts} unit={`개 · ${today.cards}장`} />
+      <Tile label="개념 · 카드" value={today.concepts} unit={`개 · ${today.cards}장`}
+        note={today.new > 0 ? `새 카드 ${today.new}장은 오늘의 복습에서 따로 시작` : undefined} />
     </div>
   );
 }
@@ -412,6 +415,57 @@ function LabsCard({ labs }: { labs: DashboardSummary["labs"] }) {
             </li>
           ))}
         </ul>
+      )}
+    </ChartCard>
+  );
+}
+
+// ---- AI 사용량 (설계서 §C) ----
+
+const TOKENS = [
+  { key: "input_tokens", label: "입력", color: "bg-stage-review" },
+  { key: "output_tokens", label: "출력", color: "bg-stage-mature" },
+] as const;
+
+const kTokens = (n: number) => Math.round(n / 100) / 10; // 천 단위, 소수 한 자리
+
+function LlmCard({ usage }: { usage: DashboardSummary["llm"] }) {
+  const { today, limit, days } = usage;
+  const ratio = Math.min(today.calls / limit, 1);
+  const tokenText = (d: (typeof days)[number]) => TOKENS.map((t) => `${t.label} ${d[t.key].toLocaleString()}`).join(", ");
+  return (
+    <ChartCard title={<><SparkleIcon aria-hidden />AI 사용량</>}
+      description="질문 변형·난이도·답안 평가·형식 맞추기 호출. 실패한 호출도 셉니다. 상한은 한국 시간 자정에 초기화됩니다">
+      <div className="space-y-1.5">
+        <div className="flex items-baseline justify-between gap-2 text-sm">
+          <span className="font-medium">오늘 호출</span>
+          <span className={cn("tabular-nums", ratio >= 1 ? "text-destructive" : ratio >= 0.8 && "text-warning")}>
+            {today.calls} / {limit}회
+          </span>
+        </div>
+        <Meter value={ratio} color={ratio >= 1 ? "bg-destructive" : ratio >= 0.8 ? "bg-warning" : "bg-primary"}
+          label={`오늘 AI 호출 ${today.calls}회, 상한 ${limit}회`}
+          tip={<TipRows title="오늘" rows={[{ label: "호출", value: `${today.calls} / ${limit}회` },
+            ...TOKENS.map((t) => ({ label: `${t.label} 토큰`, value: today[t.key].toLocaleString(), color: t.color }))]} />} />
+        {ratio >= 1 && <p className="text-sm text-destructive">오늘 한도를 다 써서 AI 기능은 자정까지 쉬고, 나머지 학습은 그대로 할 수 있습니다.</p>}
+      </div>
+      {days.every((d) => d.calls === 0) ? <Empty>최근 7일 동안 AI 호출이 없습니다.</Empty> : (
+        <section aria-label="최근 7일 토큰" className="space-y-3 border-t pt-4">
+          <Legend items={TOKENS.map((t) => ({ label: `${t.label} 토큰`, color: t.color,
+            value: days.reduce((sum, d) => sum + d[t.key], 0).toLocaleString() }))} />
+          <ColumnChart unit="k"
+            axis={days.map((d, i) => (i === days.length - 1 ? "오늘" : shortDate(d.date)))}
+            columns={days.map((d) => ({
+              key: d.date,
+              segments: TOKENS.map((t) => ({ label: t.label, value: kTokens(d[t.key]), color: t.color })),
+              label: `${longDate(d.date)} 호출 ${d.calls}회, 토큰 ${tokenText(d)}`,
+              tip: <TipRows title={`${longDate(d.date)} · 호출 ${d.calls}회`}
+                rows={TOKENS.map((t) => ({ label: t.label, value: d[t.key].toLocaleString(), color: t.color })).reverse()} />,
+            }))}
+          />
+          <TableView caption="날짜별 AI 사용량" head={["날짜", "호출", "입력 토큰", "출력 토큰"]}
+            rows={days.map((d) => [longDate(d.date), d.calls, d.input_tokens.toLocaleString(), d.output_tokens.toLocaleString()])} />
+        </section>
       )}
     </ChartCard>
   );

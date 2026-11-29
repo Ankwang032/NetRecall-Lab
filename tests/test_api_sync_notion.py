@@ -40,6 +40,7 @@ class FakeNotion:
 def setup(tmp_path, monkeypatch):
     monkeypatch.delenv("NETRECALL_NOTION_DATABASE", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     root = tmp_path / "concepts"
     shutil.copytree(SAMPLES, root)
     fake = FakeNotion()

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from backend.api.deps import get_session
 from backend.api.labs import RunSummary, run_summary
 from backend.models.concept import utcnow
-from backend.services import dashboard
+from backend.services import dashboard, llm_usage
 from backend.services.lab_service import last_runs, load_scenarios
 
 router = APIRouter(prefix="/dashboard")
@@ -34,11 +34,13 @@ class DashboardSummary(BaseModel):
     weak_concepts: list[dashboard.WeakConcept]
     rules: dashboard.Rules
     labs: list[LabStat]
+    llm: llm_usage.LLMUsage  # 오늘 AI 호출 수와 상한, 최근 7일 토큰
 
 
 @router.get("/summary")
 def get_summary(request: Request, session: SessionDep) -> DashboardSummary:
-    stats = dashboard.summary(session, utcnow())
+    now = utcnow()
+    stats = dashboard.summary(session, now)
     counts = dashboard.run_counts(session)
     last = last_runs(session)
     return DashboardSummary(
@@ -46,4 +48,5 @@ def get_summary(request: Request, session: SessionDep) -> DashboardSummary:
         labs=[LabStat(scenario_id=s.id, title=s.title, runs=counts.get(s.id, 0),
                       last_run=run_summary(session, last[s.id]) if s.id in last else None)
               for s in load_scenarios(request.app.state.scenarios_dir)[0]],
+        llm=llm_usage.usage(session, now, request.app.state.llm_daily_limit),
     )

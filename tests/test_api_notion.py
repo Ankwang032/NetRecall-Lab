@@ -74,6 +74,7 @@ def notion_handler(request: httpx.Request) -> httpx.Response:
 def make_client(tmp_path, monkeypatch):
     monkeypatch.delenv("NOTION_TOKEN", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
     def make(*responses, notion=True):
         root = tmp_path / "concepts"

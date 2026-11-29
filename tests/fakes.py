@@ -4,17 +4,20 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from integrations.labs.base import ExecResult, RenderedTopology, RuntimeInfo
-from integrations.llm import LLMError
+from integrations.llm import Generated, LLMError, Usage
 
 
 class FakeLLM:
+    """제공자(complete)로도, 서비스가 직접 부르는 LLMClient(generate)로도 쓴다. 앱에 넘기면 TrackedLLM이 감싼다."""
+
     model = "fake-model"
 
-    def __init__(self, *responses: BaseModel | Exception) -> None:
+    def __init__(self, *responses: BaseModel | Exception, usage: Usage | None = Usage(100, 20)) -> None:
         self.responses = list(responses)
+        self.usage = usage
         self.calls: list[dict] = []
 
-    def generate(self, *, system, prompt, schema):
+    def complete(self, *, system, prompt, schema):
         self.calls.append({"system": system, "prompt": prompt, "schema": schema})
         if not self.responses:
             raise LLMError("준비된 응답이 없습니다")
@@ -22,7 +25,10 @@ class FakeLLM:
         if isinstance(response, Exception):
             raise response
         assert isinstance(response, schema), f"{schema.__name__}를 기대했지만 {type(response).__name__}"
-        return response
+        return Generated(response, self.usage)
+
+    def generate(self, *, system, prompt, schema, purpose, prompt_version=None):
+        return self.complete(system=system, prompt=prompt, schema=schema).value
 
 
 class FakeLabRuntime:

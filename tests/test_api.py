@@ -77,11 +77,13 @@ def test_review_flow(client):
     assert client.get("/reviews/due").json() == []
     client.post("/sync/markdown")
 
-    due = client.get("/reviews/due").json()
-    assert len(due) == 9  # 샘플 개념 3개 × 질문 3개
-    first = due[0]
+    # 한 번도 학습하지 않은 카드는 복습할 카드가 아니라 새 카드다 (D72)
+    assert client.get("/reviews/due").json() == []
+    new = client.get("/reviews/new").json()
+    assert len(new) == 9  # 샘플 개념 3개 × 질문 3개
+    first = new[0]
     assert set(first) == {"card_id", "concept_id", "concept_title", "category", "question", "due_at"}
-    assert {c["category"] for c in due} == {"Addressing", "Fundamentals", "Routing"}
+    assert {c["category"] for c in new} == {"Addressing", "Fundamentals", "Routing"}
     assert first["due_at"].endswith("+09:00")
 
     res = client.post("/reviews", json={"card_id": first["card_id"], "rating": 3})
@@ -91,15 +93,16 @@ def test_review_flow(client):
     assert body["reviewed_at"].endswith("+09:00") and body["next_due_at"].endswith("+09:00")
     assert datetime.fromisoformat(body["next_due_at"]) > datetime.fromisoformat(body["reviewed_at"])
 
-    remaining = client.get("/reviews/due").json()
+    remaining = client.get("/reviews/new").json()
     assert first["card_id"] not in [c["card_id"] for c in remaining]
     assert len(remaining) == 8
+    assert client.get("/reviews/due").json() == []  # 다음 복습은 몇 분 뒤(학습 단계)라 아직 아니다
 
 
 @pytest.mark.parametrize("rating", [0, 5])
 def test_review_rejects_invalid_rating(client, rating):
     client.post("/sync/markdown")
-    card_id = client.get("/reviews/due").json()[0]["card_id"]
+    card_id = client.get("/reviews/new").json()[0]["card_id"]
     assert client.post("/reviews", json={"card_id": card_id, "rating": rating}).status_code == 422
 
 
@@ -114,10 +117,10 @@ def test_review_archived_concept_is_409(tmp_path):
     note.write_text("---\nid: NET-001\nquestions: [Q1, Q2, Q3]\n---\n본문\n", encoding="utf-8")
     with TestClient(create_app(f"sqlite:///{tmp_path / 'a.db'}", root)) as client:
         client.post("/sync/markdown")
-        card_id = client.get("/reviews/due").json()[0]["card_id"]
+        card_id = client.get("/reviews/new").json()[0]["card_id"]
         note.unlink()
         client.post("/sync/markdown")
-        assert client.get("/reviews/due").json() == []
+        assert client.get("/reviews/new").json() == []
         assert client.post("/reviews", json={"card_id": card_id, "rating": 3}).status_code == 409
 
 
