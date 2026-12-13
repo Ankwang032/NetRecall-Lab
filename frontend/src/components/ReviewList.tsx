@@ -1,12 +1,15 @@
 import { CaretRightIcon, CheckCircleIcon, FilePlusIcon, PlayIcon, SparkleIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { useState } from "react";
 import type { DueCard, SyncResponse } from "@/api";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import { FilterButton } from "@/components/FilterButton";
 import { todayKst } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 type Props = {
   cards: DueCard[] | null;
@@ -118,19 +121,63 @@ export function ReviewList({ cards, newCards, topic, onTopic, error, syncIssues,
   );
 }
 
-// 새 카드: 원할 때 따로 시작한다. 한 번 평가하면 다음부터 복습 목록에 나온다
+// 새 카드: 원할 때 따로 시작한다. 한 번 평가하면 다음부터 복습 목록에 나온다.
+// "개념 골라 학습"으로 원하는 개념의 새 카드만 시작할 수도 있다
 function NewCards({ cards, onStart }: { cards: DueCard[]; onStart: (pool: DueCard[]) => void }) {
-  const concepts = new Set(cards.map((c) => c.concept_id)).size;
+  const groups = groupByConcept(cards);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const chosen = cards.filter((c) => picked.has(c.concept_id));
+
+  function toggle(conceptId: string, on: boolean) {
+    const next = new Set(picked);
+    if (on) next.add(conceptId);
+    else next.delete(conceptId);
+    setPicked(next);
+  }
+
   return (
-    <Card role="region" className="flex-row flex-wrap items-center gap-3 px-4 py-3" aria-label="새 카드">
-      <SparkleIcon weight="duotone" className="size-6 shrink-0 text-primary" aria-hidden />
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">새 카드 {cards.length}장 · 개념 {concepts}개</p>
-        <p className="text-sm text-muted-foreground">아직 한 번도 학습하지 않은 카드입니다. 복습할 카드에는 넣지 않습니다.</p>
+    <Card role="region" className="gap-0 py-0" aria-label="새 카드">
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+        <SparkleIcon weight="duotone" className="size-6 shrink-0 text-primary" aria-hidden />
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">새 카드 {cards.length}장 · 개념 {groups.length}개</p>
+          <p className="text-sm text-muted-foreground">아직 한 번도 학습하지 않은 카드입니다. 복습할 카드에는 넣지 않습니다.</p>
+        </div>
+        <Button variant="ghost" onClick={() => setPicking(!picking)} aria-expanded={picking}>
+          <CaretRightIcon className={cn("transition-transform", picking && "rotate-90")} aria-hidden /> 개념 골라 학습
+        </Button>
+        <Button variant="outline" onClick={() => onStart(cards)}>
+          <PlayIcon aria-hidden /> 새 카드 학습
+        </Button>
       </div>
-      <Button variant="outline" onClick={() => onStart(cards)}>
-        <PlayIcon aria-hidden /> 새 카드 학습
-      </Button>
+      {picking && (
+        <div className="border-t px-4 py-3">
+          <ul aria-label="새 카드가 있는 개념" className="max-h-80 space-y-0.5 overflow-y-auto">
+            {groups.map((g) => (
+              <li key={g.conceptId}>
+                <label className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-1.5 hover:bg-muted/60">
+                  <Checkbox checked={picked.has(g.conceptId)} onCheckedChange={(v) => toggle(g.conceptId, v === true)}
+                    aria-label={`${g.title} (${g.conceptId})`} />
+                  <Badge variant="secondary" className="font-mono">{g.conceptId}</Badge>
+                  <span className="min-w-0 flex-1 truncate">{g.title}</span>
+                  {g.cards[0].category && <span className="hidden text-sm text-muted-foreground sm:inline">{g.cards[0].category}</span>}
+                  <span className="text-sm text-muted-foreground tabular-nums">{g.cards.length}장</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+            {picked.size > 0 && (
+              <Button variant="ghost" size="sm" onClick={() => setPicked(new Set())}>선택 해제</Button>
+            )}
+            <Button onClick={() => onStart(chosen)} disabled={chosen.length === 0}>
+              <PlayIcon weight="fill" aria-hidden />
+              {chosen.length === 0 ? "개념을 고르세요" : `고른 개념 ${picked.size}개 학습 (${chosen.length}장)`}
+            </Button>
+          </div>
+        </div>
+      )}
     </Card>
   );
 }

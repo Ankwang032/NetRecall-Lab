@@ -181,6 +181,28 @@ test("한 번도 학습하지 않은 새 카드는 복습 목록과 따로 보�
   expect(count(calls, "GET /reviews/new")).toBe(2); // 학습을 마치면 새 카드도 다시 불러온다
 });
 
+test("새 카드는 개념을 골라 그 개념의 카드만 학습할 수 있다", async () => {
+  const basics = { ...CARD, card_id: 9, concept_id: "NET-005", concept_title: "IP 주소", question: "서브넷이란?" };
+  mockApi({ "GET /reviews/due": () => [200, []], "GET /reviews/new": () => [200, [CARD, basics, CARD2]] });
+  const user = userEvent.setup();
+  render(<App />);
+
+  const section = await screen.findByRole("region", { name: "새 카드" });
+  expect(within(section).queryByRole("list")).toBeNull(); // 처음엔 접혀 있다
+  await user.click(within(section).getByRole("button", { name: /개념 골라 학습/ }));
+  const list = within(section).getByRole("list", { name: "새 카드가 있는 개념" });
+  expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+    `${CARD.concept_id}${CARD.concept_title}2장`, "NET-005IP 주소1장",
+  ]);
+  const start = within(section).getByRole("button", { name: "개념을 고르세요" });
+  expect((start as HTMLButtonElement).disabled).toBe(true);
+
+  await user.click(within(list).getByRole("checkbox", { name: `${CARD.concept_title} (${CARD.concept_id})` }));
+  await user.click(within(section).getByRole("button", { name: "고른 개념 1개 학습 (2장)" }));
+  expect(screen.getByRole("heading", { name: CARD.question })).toBeTruthy();
+  expect(screen.getByText("1 / 2")).toBeTruthy(); // 고른 개념의 새 카드만
+});
+
 test("주제(카테고리)를 고르면 그 주제의 카드만 학습하고, 돌아와도 고른 주제가 남는다", async () => {
   const routing = [{ ...CARD, category: "라우팅" }, { ...CARD2, category: "라우팅" }];
   const basics = { ...CARD, card_id: 9, concept_id: "NET-005", concept_title: "IP 주소", category: "네트워크 기본", question: "서브넷이란?" };
