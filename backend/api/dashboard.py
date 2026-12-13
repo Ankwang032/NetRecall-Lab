@@ -8,9 +8,10 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from backend.api.deps import get_session
-from backend.api.labs import RunSummary, run_summary
+from backend.api.labs import LabProficiency, RunSummary, lab_proficiency, run_summary
 from backend.models.concept import utcnow
 from backend.services import dashboard, llm_usage
+from backend.services.lab_proficiency import proficiencies
 from backend.services.lab_service import last_runs, load_scenarios
 
 router = APIRouter(prefix="/dashboard")
@@ -22,6 +23,7 @@ class LabStat(BaseModel):
     title: str
     runs: int                    # 실행 수
     last_run: RunSummary | None  # 가장 최근 실행. 하나의 성공률 점수로 합치지 않는다 (§D-2)
+    proficiency: LabProficiency  # 단계와 다시 할 때 (D75)
 
 
 class DashboardSummary(BaseModel):
@@ -43,10 +45,12 @@ def get_summary(request: Request, session: SessionDep) -> DashboardSummary:
     stats = dashboard.summary(session, now)
     counts = dashboard.run_counts(session)
     last = last_runs(session)
+    levels = proficiencies(session)
     return DashboardSummary(
         **vars(stats),
         labs=[LabStat(scenario_id=s.id, title=s.title, runs=counts.get(s.id, 0),
-                      last_run=run_summary(session, last[s.id]) if s.id in last else None)
+                      last_run=run_summary(session, last[s.id]) if s.id in last else None,
+                      proficiency=lab_proficiency(levels, s.id))
               for s in load_scenarios(request.app.state.scenarios_dir)[0]],
         llm=llm_usage.usage(session, now, request.app.state.llm_daily_limit),
     )

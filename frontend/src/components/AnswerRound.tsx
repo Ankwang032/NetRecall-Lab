@@ -22,7 +22,7 @@ type Props = {
   difficulty?: { value: number; reason: string };
   draftKey: string; // 쓰던 답안을 임시 저장할 키 (lib/draft)
   submit: (answer: string) => Promise<Evaluation>;
-  onEvaluated: () => void;
+  onEvaluated: (evaluation: Evaluation) => void;
 };
 
 // 질문 하나에 답하고 AI 평가를 받는 단계. 평가가 실패해도 쓴 답안은 지우지 않는다.
@@ -41,9 +41,10 @@ export function AnswerRound({ step, label, question, difficulty, draftKey, submi
     setBusy(true);
     setError(null);
     try {
-      setEvaluation(await submit(answer));
+      const result = await submit(answer);
+      setEvaluation(result);
       clearDraft(draftKey);
-      onEvaluated();
+      onEvaluated(result);
     } catch (err) {
       setError(errorMessage(err));
     } finally {

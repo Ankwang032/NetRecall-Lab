@@ -13,6 +13,12 @@ from backend.services.lab_scenario import Scenario
 
 
 @dataclass(frozen=True)
+class ReviewEntry:
+    log: ReviewLog
+    scores: list[tuple[str, int]]  # 이 등급을 고르며 본 AI 평가 (질문 종류, 점수), 제출 순서
+
+
+@dataclass(frozen=True)
 class CardStat:
     card: ReviewCard
     reviews: int
@@ -20,6 +26,7 @@ class CardStat:
     last_reviewed_at: datetime | None
     last_score: int | None         # 원래 질문의 가장 최근 평가 점수 (변형 질문은 난이도가 달라 넣지 않는다)
     last_scored_at: datetime | None
+    history: list[ReviewEntry]     # 복습마다 등급과 그때 본 AI 점수, 최근 것부터
 
 
 def card_counts(session: Session, concept_ids: list[str]) -> dict[str, tuple[int, datetime]]:
@@ -52,6 +59,16 @@ def card_stats(session: Session, concept_id: str) -> list[CardStat]:
     )
     for card_id, score, submitted_at in rows:  # 시간순이라 마지막 것이 남는다
         scores[card_id] = (score, submitted_at)
+    linked: dict[int, list[tuple[str, int]]] = defaultdict(list)
+    rows = session.execute(
+        select(AnswerSubmission.review_log_id, Question.kind, AnswerEvaluation.score)
+        .join(Question, AnswerSubmission.question_id == Question.id)
+        .join(AnswerEvaluation, AnswerEvaluation.submission_id == AnswerSubmission.id)
+        .where(Question.card_id.in_(ids), AnswerSubmission.review_log_id.is_not(None))
+        .order_by(AnswerSubmission.submitted_at, AnswerSubmission.id)
+    )
+    for log_id, kind, score in rows:
+        linked[log_id].append((kind, score))
     return [
         CardStat(
             card=c,
@@ -60,6 +77,7 @@ def card_stats(session: Session, concept_id: str) -> list[CardStat]:
             last_reviewed_at=logs[c.id][-1].reviewed_at if logs[c.id] else None,
             last_score=scores[c.id][0] if c.id in scores else None,
             last_scored_at=scores[c.id][1] if c.id in scores else None,
+            history=[ReviewEntry(log=log, scores=linked[log.id]) for log in reversed(logs[c.id])],
         )
         for c in cards
     ]

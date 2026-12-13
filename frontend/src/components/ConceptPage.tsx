@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useState } from "react";
-import { ArrowLeftIcon, ArrowSquareOutIcon, CardsIcon, CopyIcon, FlaskIcon, PlayIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { Fragment, lazy, Suspense, useEffect, useState } from "react";
+import { ArrowLeftIcon, ArrowSquareOutIcon, CardsIcon, CaretRightIcon, CopyIcon, FlaskIcon, PlayIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { Link, useParams } from "react-router";
 import { toast } from "sonner";
 import { api, ApiError, errorMessage, type ConceptDetail, type ConceptHistory, type ConceptSource } from "@/api";
@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatKst } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 // Markdown 렌더러(react-markdown·remark-gfm)는 이 화면에서만 쓰므로 따로 불러온다
 const Markdown = lazy(() => import("@/components/Markdown").then((m) => ({ default: m.Markdown })));
@@ -177,6 +178,7 @@ function ConceptLinks({ label, ids }: { label: string; ids: string[] }) {
 }
 
 function Cards({ history }: { history: ConceptHistory }) {
+  const [open, setOpen] = useState<number | null>(null); // 복습 이력을 펼친 카드
   return (
     <Card>
       <CardHeader>
@@ -199,15 +201,36 @@ function Cards({ history }: { history: ConceptHistory }) {
               </thead>
               <tbody className="divide-y">
                 {history.cards.map((c) => (
-                  <tr key={c.card_id} className="align-top">
-                    <td className="py-2.5 pr-3 leading-relaxed">{c.question}</td>
-                    <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">{c.reviews}번</td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">{c.last_rating ? RATINGS[c.last_rating] : "—"}</td>
-                    <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">{c.last_score !== null ? `${c.last_score}점` : "—"}</td>
-                    <td className="py-2.5 pl-3 whitespace-nowrap">
-                      {new Date(c.due_at).getTime() <= Date.now() ? "지금" : formatKst(c.due_at)}
-                    </td>
-                  </tr>
+                  <Fragment key={c.card_id}>
+                    <tr className="align-top">
+                      <td className="py-2.5 pr-3 leading-relaxed">{c.question}</td>
+                      <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
+                        {c.reviews === 0 ? "0번" : (
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
+                            aria-expanded={open === c.card_id}
+                            onClick={() => setOpen(open === c.card_id ? null : c.card_id)}
+                          >
+                            {c.reviews}번
+                            <CaretRightIcon className={cn("size-3.5 transition-transform", open === c.card_id && "rotate-90")} aria-hidden />
+                          </button>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">{c.last_rating ? RATINGS[c.last_rating] : "—"}</td>
+                      <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">{c.last_score !== null ? `${c.last_score}점` : "—"}</td>
+                      <td className="py-2.5 pl-3 whitespace-nowrap">
+                        {new Date(c.due_at).getTime() <= Date.now() ? "지금" : formatKst(c.due_at)}
+                      </td>
+                    </tr>
+                    {open === c.card_id && (
+                      <tr>
+                        <td colSpan={5} className="pb-3">
+                          <ReviewHistory history={c.history} />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -215,6 +238,25 @@ function Cards({ history }: { history: ConceptHistory }) {
         )}
       </CardContent>
     </Card>
+  );
+}
+
+const KIND_LABELS = { original: "원래 질문", variant: "변형 질문" };
+
+// 복습마다 고른 등급과, 등급을 고르며 본 AI 점수
+function ReviewHistory({ history }: { history: ConceptHistory["cards"][number]["history"] }) {
+  return (
+    <ul aria-label="복습 이력" className="space-y-1 rounded-lg bg-muted px-3 py-2 text-sm">
+      {history.map((h) => (
+        <li key={h.reviewed_at} className="flex flex-wrap gap-x-3">
+          <span className="text-muted-foreground">{formatKst(h.reviewed_at)}</span>
+          <span className="font-medium">{RATINGS[h.rating]}</span>
+          <span className="tabular-nums">
+            {h.scores.length === 0 ? "AI 평가 없음" : h.scores.map((s) => `${KIND_LABELS[s.kind]} ${s.score}점`).join(" · ")}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

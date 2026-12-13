@@ -27,7 +27,8 @@ def test_summary_of_new_samples(client):
     assert sum(c["stages"]["new"] for c in s["categories"]) == 9
     assert s["weak_concepts"] == []
     assert s["rules"]["recent_days"] == 30
-    assert [(lab["scenario_id"], lab["runs"], lab["last_run"]) for lab in s["labs"]] == [("LAB-001", 0, None), ("LAB-002", 0, None)]
+    assert [(lab["scenario_id"], lab["runs"], lab["last_run"]) for lab in s["labs"]] == [("LAB-001", 0, None), ("LAB-002", 0, None), ("LAB-003", 0, None)]
+    assert {lab["proficiency"]["stage"] for lab in s["labs"]} == {"new"}
 
 
 def test_summary_follows_reviews_and_lab_runs(client):
@@ -47,3 +48,4 @@ def test_summary_follows_reviews_and_lab_runs(client):
     assert category["wrong"] == 1
     lab = s["labs"][0]
     assert (lab["runs"], lab["last_run"]["status"], lab["last_run"]["started_at"][-6:]) == (1, "abandoned", "+09:00")
+    assert lab["proficiency"]["stage"] == "practicing" and lab["proficiency"]["retry_at"].endswith("+09:00")

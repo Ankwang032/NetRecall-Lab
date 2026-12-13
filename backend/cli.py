@@ -97,6 +97,9 @@ def _lab(args, session, runtime, command: str) -> int:
     print(f"실행 {run.id}을 끝냈습니다 ({run.status})" + (f": {run.error}" if run.error else ""))
     if run.destroyed_at:
         print("실습 환경을 지웠습니다. 마지막 설정은 기록에 남았습니다")
+    fault = run_response(session, run, DEFAULT_SCENARIOS_DIR).fault
+    if fault:
+        print(f"심어 둔 장애: {fault.description}")
     return 0
 
 
@@ -155,7 +158,7 @@ def _print_run(run: RunResponse, now: datetime) -> None:
         for name, network in run.networks.items():
             print(f"  {name} = {network}")
     if run.addresses:
-        print("\n배포할 때 넣은 주소:")
+        print("\n주소표 (원래 설계, 실제 설정은 노드에서 확인):" if run.type == "troubleshoot" else "\n배포할 때 넣은 주소:")
         for a in run.addresses:
             print(f"  {a.interface:<10} {a.address}")
     print("\n접속 (자기 터미널에서):")
@@ -168,6 +171,8 @@ def _print_run(run: RunResponse, now: datetime) -> None:
         print("  (어려움: 끝낼 때까지 보여 주지 않습니다. 목표만 보고 직접 확인하세요)")
     when = f"끝낸 시각 {run.finished_at:%Y-%m-%d %H:%M} KST" if run.finished_at else _remaining(run, now)
     print(f"\n{when} · 검증 {run.attempts}번 · 힌트 {run.hints_used}번" + (f" · {run.error}" if run.error else ""))
+    if run.fault:
+        print(f"심어 둔 장애: {run.fault.description}")
 
 
 def _print_attempt(attempt: AttemptResponse, run: RunResponse, now: datetime, command: str) -> None:

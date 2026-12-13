@@ -123,7 +123,7 @@ test("원래 질문 → AI 평가 → 변형 질문 → AI 평가 → 등급 →
     "POST /cards/7/questions/original": () => [201, ORIGINAL],
     "POST /questions/3/answers": () => [201, EVALUATION],
     "POST /cards/7/questions": () => [201, VARIANT],
-    "POST /questions/4/answers": () => [201, { ...EVALUATION, score: 90, missing_points: [] }],
+    "POST /questions/4/answers": () => [201, { ...EVALUATION, submission_id: 2, score: 90, missing_points: [] }],
     "POST /reviews": () => [200, REVIEWED],
   });
   const user = userEvent.setup();
@@ -157,7 +157,8 @@ test("원래 질문 → AI 평가 → 변형 질문 → AI 평가 → 등급 →
 
   expect(calls.find((c) => c.route === "POST /questions/3/answers")?.body).toEqual({ answer: "1차 답안" });
   expect(calls.find((c) => c.route === "POST /questions/4/answers")?.body).toEqual({ answer: "2차 답안" });
-  expect(calls.find((c) => c.route === "POST /reviews")?.body).toEqual({ card_id: 7, rating: 3 });
+  // 등급을 고르며 본 두 답안을 복습 기록에 연결한다
+  expect(calls.find((c) => c.route === "POST /reviews")?.body).toEqual({ card_id: 7, rating: 3, submission_ids: [1, 2] });
 });
 
 test("한 번도 학습하지 않은 새 카드는 복습 목록과 따로 보여 주고, '새 카드 학습'으로 시작한다", async () => {
@@ -235,7 +236,7 @@ test("1차 평가만 보고 등급을 고르면 마지막 카드 뒤 목록으�
   expect(await screen.findByText("이번 학습을 마쳤습니다")).toBeTruthy();
   expect(await screen.findByText("지금 복습할 카드가 없습니다")).toBeTruthy();
   expect(count(calls, "POST /cards/7/questions")).toBe(0); // 변형 질문은 요청하지 않았다
-  expect(calls.find((c) => c.route === "POST /reviews")?.body).toEqual({ card_id: 7, rating: 1 });
+  expect(calls.find((c) => c.route === "POST /reviews")?.body).toEqual({ card_id: 7, rating: 1, submission_ids: [1] });
 });
 
 test("평가가 실패하면 답안을 남겨 두고, 다시 내도 원래 질문을 또 만들지 않는다", async () => {
@@ -577,10 +578,15 @@ const LAB_LIST = {
         run_id: 1, status: "passed", level: "normal", attempts: 2, hints_used: 1, started_at: "2026-11-25T14:00:00+09:00",
         passed_at: "2026-11-25T14:12:00+09:00", finished_at: "2026-11-25T14:13:00+09:00",
       },
+      proficiency: { stage: "assisted", retry_at: "2099-01-01T09:00:00+09:00", suggested_level: "normal" },
     },
-    { id: "LAB-002", title: "라우터 두 대 너머로 통신하기", type: "build", concepts: ["NET-010"], time_limit_minutes: 60, last_run: null },
+    {
+      id: "LAB-002", title: "라우터 두 대 너머로 통신하기", type: "build", concepts: ["NET-010"], time_limit_minutes: 60, last_run: null,
+      proficiency: { stage: "new", retry_at: null, suggested_level: "normal" },
+    },
   ],
   errors: [],
+  next: { scenario_id: "LAB-002", reason: "weak_concept", concepts: ["NET-010"] },
 };
 
 const RUN = {
@@ -605,7 +611,7 @@ const RUN = {
   ],
   attempts: 0, hints_used: 0, hints: {}, last_attempt: null,
   started_at: "2026-11-26T13:00:00+09:00", expires_at: new Date(Date.now() + 42 * 60_000).toISOString(),
-  passed_at: null, finished_at: null, error: null,
+  passed_at: null, finished_at: null, error: null, type: "build", fault: null,
 };
 
 const ATTEMPT = {
@@ -644,6 +650,12 @@ test("사이드바로 실습 목록을 열고, 도움 수준을 골라 시작하
   expect(within(first).getByText("통과")).toBeTruthy(); // 마지막 실행 결과
   expect(within(first).getByText(/시도 2번 · 힌트 1번/)).toBeTruthy();
   expect(within(second).getByText("아직 해 보지 않았습니다")).toBeTruthy();
+  // 숙련도 단계와 다시 할 때 (D75)
+  expect(within(first).getByText("도움받아 통과")).toBeTruthy();
+  expect(within(first).getByText(/다시 할 때 1월 1일/)).toBeTruthy();
+  expect(within(second).getByText("안 해 봄")).toBeTruthy();
+  // 다음 실습과 고른 이유 (D76)
+  expect(screen.getByText(/취약 개념 NET-010을\(를\) 다루는, 아직 해 보지 않은 실습입니다\. 추천 도움 수준: 보통/)).toBeTruthy();
 
   await user.click(within(second).getByRole("button", { name: "시작" }));
   const dialog = await screen.findByRole("dialog", { name: "LAB-002 시작" });
@@ -705,6 +717,28 @@ test("어려움은 검사별 결과 대신 통과 개수만 보여 주고 힌트
   expect(screen.getByText(/어려움에서는 검사 목록과 검사별 결과를 끝낼 때 보여 줍니다/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: /힌트/ })).toBeNull();
   expect(screen.queryByText("PC1 → PC2 ping")).toBeNull();
+});
+
+test("장애 해결 실습은 주소표가 원래 설계임을 알리고, 끝낸 뒤에만 심어 둔 장애를 보여 준다", async () => {
+  const troubleshoot = { ...RUN, scenario_id: "LAB-003", title: "끊긴 정적 라우팅 고치기", type: "troubleshoot" };
+  const fault = { id: "r1-eth2-down", description: "R1의 R2 쪽 인터페이스(eth2)가 내려가(shutdown) 있었습니다" };
+  mockApi({
+    "GET /reviews/due": () => [200, []],
+    "GET /lab-runs/current": () => [200, troubleshoot],
+    "GET /labs": () => [200, LAB_LIST],
+    "POST /lab-runs/3/finish": () => [200, { ...troubleshoot, ...FINISHED, scenario_id: "LAB-003", type: "troubleshoot", fault }],
+  });
+  const user = userEvent.setup();
+  openLabs();
+
+  expect(await screen.findByText("장애 해결")).toBeTruthy();
+  expect(screen.getByText(/그림의 주소는 원래 설계입니다/)).toBeTruthy();
+  expect(screen.queryByText("심어 둔 장애")).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "끝내기" }));
+  await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "끝내기" }));
+  expect(await screen.findByText("심어 둔 장애")).toBeTruthy();
+  expect(screen.getByText(fault.description)).toBeTruthy();
 });
 
 test("끝내기는 확인을 받고, 끝난 뒤 결과와 목록으로 돌아갈 버튼을 보여 준다", async () => {
@@ -775,6 +809,28 @@ test("답안 평가의 추천 실습에서 실습 열기를 누르면 그 실습
   expect(window.location.search).toBe(""); // 새로고침해도 시작 창을 또 열지 않는다
 });
 
+test("다시 할 때가 지난 실습을 다음 실습으로 보여 주고, 시작 창은 이력에 따른 도움 수준을 미리 고른다", async () => {
+  const practicing = { ...LAB_LIST.scenarios[0], proficiency: { stage: "practicing", retry_at: "2026-12-01T10:00:00+09:00", suggested_level: "easy" } };
+  mockApi({
+    "GET /reviews/due": () => [200, []],
+    "GET /lab-runs/current": () => [200, null],
+    "GET /labs": () => [200, { ...LAB_LIST, scenarios: [practicing, LAB_LIST.scenarios[1]], next: { scenario_id: "LAB-001", reason: "retry", concepts: [] } }],
+  });
+  const user = userEvent.setup();
+  openLabs();
+
+  expect(await screen.findByText(/다시 할 때가 지났습니다 \(12월 1일.*\)\. 추천 도움 수준: 쉬움/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "다음 실습 LAB-001 시작" }));
+  const dialog = await screen.findByRole("dialog", { name: "LAB-001 시작" });
+  expect((within(dialog).getByRole("radio", { name: /쉬움 ?\(추천\)/ }) as HTMLInputElement).checked).toBe(true);
+  await user.click(within(dialog).getByRole("button", { name: "취소" }));
+
+  // 다른 실습을 열면 그 실습의 추천으로 다시 고른다
+  await user.click(within(screen.getAllByRole("listitem")[1]).getByRole("button", { name: "시작" }));
+  const other = await screen.findByRole("dialog", { name: "LAB-002 시작" });
+  expect((within(other).getByRole("radio", { name: /보통 ?\(추천\)/ }) as HTMLInputElement).checked).toBe(true);
+});
+
 test("진행 중인 실습이 있으면 추천 실습을 바로 시작하지 않고 알린다", async () => {
   mockApi({
     "GET /reviews/due": () => [200, []],
@@ -836,6 +892,10 @@ const NET_111_HISTORY = {
   cards: [{
     card_id: 21, question: "정적 경로의 기본 관리 거리는?", due_at: "2099-01-01T09:00:00+09:00", reviews: 2, last_rating: 3,
     last_reviewed_at: "2026-11-26T10:00:00+09:00", last_score: 80, last_scored_at: "2026-11-26T10:00:00+09:00",
+    history: [
+      { rating: 3, reviewed_at: "2026-11-26T10:00:00+09:00", scores: [{ kind: "original", score: 80 }, { kind: "variant", score: 65 }] },
+      { rating: 1, reviewed_at: "2026-11-20T09:00:00+09:00", scores: [] },
+    ],
   }],
   labs: [
     { scenario_id: "LAB-002", title: "라우터 두 대 너머로 통신하기", runs: [{
@@ -890,6 +950,11 @@ test("개념 상세는 카드 기록·연결된 실습·본문을 보여 주고,
   expect(await screen.findByRole("heading", { level: 1, name: "정적 라우팅" })).toBeTruthy();
   const row = screen.getByText("정적 경로의 기본 관리 거리는?").closest("tr")!;
   expect([...row.querySelectorAll("td")].slice(1, 4).map((td) => td.textContent)).toEqual(["2번", "Good", "80점"]);
+  await user.click(within(row).getByRole("button", { name: "2번" })); // 복습마다 등급과 그때 본 AI 점수
+  expect(within(screen.getByRole("list", { name: "복습 이력" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+    expect.stringMatching(/Good원래 질문 80점 · 변형 질문 65점$/),
+    expect.stringMatching(/AgainAI 평가 없음$/),
+  ]);
   expect(screen.getByText(/보통 · 2번째 검증에 통과 · 힌트 1번 · 12분 걸림/)).toBeTruthy();
   expect(screen.getByRole("link", { name: "실습 열기" }).getAttribute("href")).toBe("/labs?start=LAB-002");
   expect(screen.getByText("시나리오 파일이 없습니다")).toBeTruthy(); // 원본이 가리키지만 시나리오가 없는 실습
@@ -964,8 +1029,9 @@ const SUMMARY = {
         run_id: 3, status: "passed", level: "normal", attempts: 2, attempts_to_pass: 2, hints_used: 0,
         started_at: "2026-11-27T10:00:00+09:00", passed_at: "2026-11-27T10:12:00+09:00", finished_at: "2026-11-27T10:13:00+09:00",
       },
+      proficiency: { stage: "solo", retry_at: "2026-12-04T10:12:00+09:00" }, // 지났다
     },
-    { scenario_id: "LAB-002", title: "정적 라우팅", runs: 0, last_run: null },
+    { scenario_id: "LAB-002", title: "정적 라우팅", runs: 0, last_run: null, proficiency: { stage: "new", retry_at: null } },
   ],
   llm: {
     limit: 100,
@@ -1011,6 +1077,9 @@ test("대시보드는 사이드바로 열고, 지표·차트·취약 개념·실
   const labs = within(screen.getByRole("list", { name: "실습 이력" }));
   expect(labs.getByText("2번째 검증에 통과 · 12분 걸림")).toBeTruthy();
   expect(labs.getByText("아직 해 보지 않았습니다")).toBeTruthy();
+  expect(labs.getByText("혼자 통과")).toBeTruthy();
+  expect(labs.getByText("다시 할 때")).toBeTruthy(); // 다시 할 때가 지났다
+  expect(screen.getByText("다시 할 실습 1개")).toBeTruthy();
   expect(labs.getAllByRole("link", { name: /실습 열기/ }).map((a) => a.getAttribute("href"))).toEqual(["/labs?start=LAB-001", "/labs?start=LAB-002"]);
 
   // AI 사용량: 오늘 호출과 상한(80% 이상이면 경고 색), 최근 7일 토큰

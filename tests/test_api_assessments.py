@@ -159,3 +159,44 @@ def test_usage_is_readable_without_api_key(tmp_path, monkeypatch):
     client = TestClient(create_app(f"sqlite:///{tmp_path / 'api.db'}", SAMPLES))
     usage = client.get("/llm/usage").json()
     assert (usage["limit"], usage["today"]["calls"]) == (40, 0)
+
+
+def test_review_links_answers_shown_while_rating(tmp_path):
+    client = client_with(tmp_path, EVALUATION, VARIANT, DIFFICULTY, EVALUATION)
+    card_id = static_routing_card(client)
+    original = client.post(f"/cards/{card_id}/questions/original").json()
+    first = client.post(f"/questions/{original['question_id']}/answers", json={"answer": "1차"}).json()
+    variant = client.post(f"/cards/{card_id}/questions").json()
+    second = client.post(f"/questions/{variant['question_id']}/answers", json={"answer": "2차"}).json()
+
+    res = client.post("/reviews", json={"card_id": card_id, "rating": 2,
+                                        "submission_ids": [first["submission_id"], second["submission_id"]]})
+    assert res.status_code == 200
+
+    card = next(c for c in client.get("/concepts/NET-010/history").json()["cards"] if c["card_id"] == card_id)
+    assert [(h["rating"], h["scores"]) for h in card["history"]] == [
+        (2, [{"kind": "original", "score": 75}, {"kind": "variant", "score": 75}]),
+    ]
+    assert card["history"][0]["reviewed_at"].endswith("+09:00")
+
+    # 답안 없이 고른 등급도 기록에 남는다. 최근 것부터
+    client.post("/reviews", json={"card_id": card_id, "rating": 4})
+    card = next(c for c in client.get("/concepts/NET-010/history").json()["cards"] if c["card_id"] == card_id)
+    assert [(h["rating"], len(h["scores"])) for h in card["history"]] == [(4, 0), (2, 2)]
+
+
+def test_review_rejects_answers_it_cannot_link(tmp_path):
+    client = client_with(tmp_path, EVALUATION)
+    cards = [c["card_id"] for c in client.get("/reviews/new").json() if c["concept_id"] == "NET-010"]
+    question = client.post(f"/cards/{cards[0]}/questions/original").json()
+    submission_id = client.post(f"/questions/{question['question_id']}/answers", json={"answer": "답"}).json()["submission_id"]
+
+    for card_id, ids in [(cards[1], [submission_id]), (cards[0], [999])]:  # 다른 카드의 답안, 없는 답안
+        res = client.post("/reviews", json={"card_id": card_id, "rating": 3, "submission_ids": ids})
+        assert res.status_code == 409
+    # 거절되면 등급도 저장하지 않는다
+    assert {c["card_id"] for c in client.get("/reviews/new").json()} >= set(cards[:2])
+
+    assert client.post("/reviews", json={"card_id": cards[0], "rating": 3, "submission_ids": [submission_id]}).status_code == 200
+    res = client.post("/reviews", json={"card_id": cards[0], "rating": 3, "submission_ids": [submission_id]})
+    assert res.status_code == 409  # 이미 연결된 답안

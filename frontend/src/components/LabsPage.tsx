@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { FlaskIcon, PlayIcon, SpinnerIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { FlaskIcon, PlayIcon, SpinnerIcon, TargetIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
-import { api, errorMessage, type LabLevel, type LabList, type LabRun, type LabScenario } from "@/api";
-import { isLive, LabRunView, LEVEL_LABELS, StatusBadge } from "@/components/LabRun";
+import { api, errorMessage, type LabLevel, type LabList, type LabRun, type LabScenario, type NextLab } from "@/api";
+import { isLive, LabRunView, LEVEL_LABELS, ProficiencyBadge, StatusBadge } from "@/components/LabRun";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -98,7 +98,7 @@ export function LabsPage() {
         <ScenarioList list={list} loading={!list && !error} onStart={setStarting} />
       )}
 
-      <StartDialog scenario={starting} onClose={() => setStarting(null)} onStart={start} />
+      <StartDialog key={starting?.id} scenario={starting} onClose={() => setStarting(null)} onStart={start} />
     </div>
   );
 }
@@ -127,6 +127,8 @@ function ScenarioList({ list, loading, onStart }: { list: LabList | null; loadin
         </Alert>
       )}
 
+      {list?.next && <NextLabCard next={list.next} scenarios={list.scenarios} onStart={onStart} />}
+
       {loading ? (
         <div className="space-y-3" aria-label="불러오는 중">
           {Array.from({ length: 2 }, (_, i) => <Skeleton key={i} className="h-28 rounded-xl" />)}
@@ -143,6 +145,7 @@ function ScenarioList({ list, loading, onStart }: { list: LabList | null; loadin
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="secondary" className="font-mono">{s.id}</Badge>
                       <h2 className="font-medium">{s.title}</h2>
+                      <ProficiencyBadge proficiency={s.proficiency} />
                     </div>
                     <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
                       <span>{TYPE_LABELS[s.type] ?? s.type}</span>
@@ -166,6 +169,36 @@ function ScenarioList({ list, loading, onStart }: { list: LabList | null; loadin
   );
 }
 
+// 다음에 할 실습과 고른 이유 (D76)
+function NextLabCard({ next, scenarios, onStart }: { next: NextLab; scenarios: LabScenario[]; onStart: (s: LabScenario) => void }) {
+  const scenario = scenarios.find((s) => s.id === next.scenario_id);
+  if (!scenario) return null;
+  const reason = {
+    retry: `다시 할 때가 지났습니다${scenario.proficiency.retry_at ? ` (${formatKst(scenario.proficiency.retry_at)})` : ""}`,
+    weak_concept: `취약 개념 ${next.concepts.join(", ")}을(를) 다루는, 아직 해 보지 않은 실습입니다`,
+    new: "아직 해 보지 않은 실습입니다",
+  }[next.reason];
+  return (
+    <Card className="border-primary/40 bg-accent/30 py-4">
+      <CardContent className="flex flex-wrap items-center gap-4">
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="flex items-center gap-1.5 text-sm font-medium text-primary"><TargetIcon aria-hidden />다음 실습</p>
+          <p className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary" className="font-mono">{scenario.id}</Badge>
+            <span className="font-medium">{scenario.title}</span>
+          </p>
+          <p className="text-sm text-muted-foreground">
+            {reason}. 추천 도움 수준: {LEVEL_LABELS[scenario.proficiency.suggested_level]}
+          </p>
+        </div>
+        <Button onClick={() => onStart(scenario)} aria-label={`다음 실습 ${scenario.id} 시작`}>
+          <PlayIcon weight="fill" aria-hidden /> 시작
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
 function LastRun({ run }: { run: LabScenario["last_run"] }) {
   if (!run) return <p className="text-sm text-muted-foreground">아직 해 보지 않았습니다</p>;
   return (
@@ -185,8 +218,10 @@ type StartProps = {
   onStart: (scenarioId: string, level: LabLevel) => Promise<void>;
 };
 
+// 시나리오가 바뀌면 다시 만든다(key). 도움 수준은 실습 이력에 따른 추천을 미리 고른다 (D76)
 function StartDialog({ scenario, onClose, onStart }: StartProps) {
-  const [level, setLevel] = useState<LabLevel>("normal");
+  const suggested = scenario?.proficiency.suggested_level ?? "normal";
+  const [level, setLevel] = useState<LabLevel>(suggested);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -225,7 +260,7 @@ function StartDialog({ scenario, onClose, onStart }: StartProps) {
                 onChange={() => setLevel(l.value)} className="mt-1 accent-primary" />
               <span>
                 <span className="font-medium">{LEVEL_LABELS[l.value]}</span>
-                {l.value === "normal" && <span className="text-muted-foreground"> (기본)</span>}
+                {l.value === suggested && <span className="text-muted-foreground"> (추천)</span>}
                 <span className="block text-sm text-muted-foreground">{l.description}</span>
               </span>
             </label>

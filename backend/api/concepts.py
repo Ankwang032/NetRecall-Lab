@@ -277,6 +277,17 @@ def get_concept_source(concept_id: str, request: Request, session: SessionDep) -
                          text=path.read_text(encoding="utf-8", errors="replace"))
 
 
+class ReviewScore(BaseModel):
+    kind: Literal["original", "variant"]
+    score: int
+
+
+class ReviewHistory(BaseModel):
+    rating: int                      # 1=Again, 2=Hard, 3=Good, 4=Easy
+    reviewed_at: datetime
+    scores: list[ReviewScore]        # 이 등급을 고르며 본 AI 평가, 제출 순서. 답안 없이 고른 등급은 비어 있다
+
+
 class CardHistory(BaseModel):
     card_id: int
     question: str
@@ -286,6 +297,7 @@ class CardHistory(BaseModel):
     last_reviewed_at: datetime | None
     last_score: int | None           # 원래 질문의 가장 최근 AI 평가 점수
     last_scored_at: datetime | None
+    history: list[ReviewHistory]     # 복습마다 등급과 그때 본 AI 점수, 최근 것부터
 
 
 class LabHistory(BaseModel):
@@ -317,7 +329,12 @@ def get_concept_history(concept_id: str, request: Request, session: SessionDep) 
                         reviews=st.reviews, last_rating=st.last_rating,
                         last_reviewed_at=to_kst(st.last_reviewed_at) if st.last_reviewed_at else None,
                         last_score=st.last_score,
-                        last_scored_at=to_kst(st.last_scored_at) if st.last_scored_at else None)
+                        last_scored_at=to_kst(st.last_scored_at) if st.last_scored_at else None,
+                        history=[
+                            ReviewHistory(rating=e.log.rating, reviewed_at=to_kst(e.log.reviewed_at),
+                                          scores=[ReviewScore(kind=k, score=sc) for k, sc in e.scores])
+                            for e in st.history
+                        ])
             for st in history.card_stats(session, concept.id)
         ],
         labs=[LabHistory(scenario_id=i, title=titles.get(i), runs=[run_summary(session, r) for r in runs[i]])

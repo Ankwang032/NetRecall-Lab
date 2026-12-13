@@ -3,7 +3,7 @@ import { FlaskIcon, PlayIcon, SparkleIcon, WarningCircleIcon, WarningIcon } from
 import { Link } from "react-router";
 import { api, errorMessage, type DashboardSummary, type DueCard, type Stages, type WeakConcept } from "@/api";
 import { ColumnChart, Legend, Meter, StackedBar, TableView, TipRows, type Segment } from "@/components/DashboardCharts";
-import { elapsed, StatusBadge } from "@/components/LabRun";
+import { elapsed, isRetryDue, ProficiencyBadge, StatusBadge } from "@/components/LabRun";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -391,14 +391,19 @@ function WeakCard({ data, start }: { data: DashboardSummary; start: Start }) {
 // ---- 실습 ----
 
 function LabsCard({ labs }: { labs: DashboardSummary["labs"] }) {
+  const due = labs.filter((lab) => isRetryDue(lab.proficiency)).length;
   return (
-    <ChartCard title={<><FlaskIcon aria-hidden />실습</>} description="시나리오별 실행 수와 마지막 실행. 하나의 성공률로 합치지 않습니다">
+    <ChartCard
+      title={<><FlaskIcon aria-hidden />실습{due > 0 && <Badge className="bg-warning/15 text-warning">다시 할 실습 {due}개</Badge>}</>}
+      description="시나리오별 단계와 마지막 실행. 하나의 성공률로 합치지 않습니다"
+    >
       {labs.length === 0 ? <Empty>실습 시나리오가 없습니다.</Empty> : (
         <ul className="divide-y" aria-label="실습 이력">
           {labs.map((lab) => (
             <li key={lab.scenario_id} className="flex flex-wrap items-center gap-x-2 gap-y-1.5 py-2.5 first:pt-0 last:pb-0">
               <Badge variant="secondary" className="font-mono">{lab.scenario_id}</Badge>
               <span className="font-medium">{lab.title}</span>
+              <ProficiencyBadge proficiency={lab.proficiency} />
               <span className="text-sm text-muted-foreground">{lab.runs > 0 ? `실행 ${lab.runs}번` : "아직 해 보지 않았습니다"}</span>
               {lab.last_run && (
                 <span className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">

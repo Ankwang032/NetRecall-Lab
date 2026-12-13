@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowCounterClockwiseIcon, CheckCircleIcon, CircleDashedIcon, ClockCountdownIcon, CopyIcon, LightbulbIcon,
-  ListChecksIcon, SpinnerIcon, StopCircleIcon, TerminalWindowIcon, WarningCircleIcon, XCircleIcon,
+  ListChecksIcon, SpinnerIcon, StopCircleIcon, TerminalWindowIcon, WarningCircleIcon, WrenchIcon, XCircleIcon,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
-import { api, ApiError, errorMessage, type LabResult, type LabRun } from "@/api";
+import { api, ApiError, errorMessage, type LabProficiency, type LabResult, type LabRun } from "@/api";
 import { LabTerminals, SHELLS, sessionKey, type TerminalSession } from "@/components/LabTerminals";
 import { LabTopology } from "@/components/LabTopology";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -106,6 +106,7 @@ export function LabRunView({ run, onChange, onRestart, onClose }: Props) {
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="secondary" className="font-mono">{run.scenario_id}</Badge>
             <StatusBadge status={run.status} />
+            {run.type === "troubleshoot" && <Badge variant="outline">장애 해결</Badge>}
             <Badge variant="outline">도움 수준 {LEVEL_LABELS[run.level] ?? run.level}</Badge>
           </div>
           <h1 className="text-2xl font-semibold tracking-tight">{run.title}</h1>
@@ -140,11 +141,23 @@ export function LabRunView({ run, onChange, onRestart, onClose }: Props) {
       </div>
 
       {!live && <Finished run={run} />}
+      {run.fault && (
+        <Alert>
+          <WrenchIcon aria-hidden />
+          <AlertTitle>심어 둔 장애</AlertTitle>
+          <AlertDescription>{run.fault.description}</AlertDescription>
+        </Alert>
+      )}
 
       <Card>
         <CardHeader><CardTitle>목표</CardTitle></CardHeader>
         <CardContent className="space-y-4">
           <p className="leading-relaxed"><Inline text={run.goal} /></p>
+          {run.type === "troubleshoot" && (
+            <p className="text-sm text-muted-foreground">
+              그림의 주소는 원래 설계입니다. 실제 노드의 설정은 다를 수 있으니 노드에서 직접 확인하세요.
+            </p>
+          )}
           <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
             {Object.entries(run.networks).map(([name, cidr]) => (
               <div key={name} className="flex gap-2">
@@ -206,6 +219,33 @@ export function LabRunView({ run, onChange, onRestart, onClose }: Props) {
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+const STAGE_LABELS: Record<LabProficiency["stage"], string> = {
+  new: "안 해 봄",
+  practicing: "연습 중",
+  assisted: "도움받아 통과",
+  solo: "혼자 통과",
+  familiar: "익숙함",
+};
+
+export function isRetryDue(p: LabProficiency) {
+  return p.retry_at !== null && new Date(p.retry_at).getTime() <= Date.now();
+}
+
+// 실습 숙련도 단계와 다시 할 때. 다시 할 때가 됐으면 강조한다
+export function ProficiencyBadge({ proficiency }: { proficiency: LabProficiency }) {
+  const due = isRetryDue(proficiency);
+  return (
+    <span className="flex flex-wrap items-center gap-2 text-sm">
+      <Badge variant="outline">{STAGE_LABELS[proficiency.stage]}</Badge>
+      {proficiency.retry_at && (
+        due
+          ? <Badge className="bg-warning/15 text-warning">다시 할 때</Badge>
+          : <span className="text-muted-foreground">다시 할 때 {formatKst(proficiency.retry_at)}</span>
+      )}
+    </span>
   );
 }
 

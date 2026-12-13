@@ -20,6 +20,8 @@ from backend.core.time import to_kst
 from backend.models import LabAttempt, LabRun
 from backend.models.concept import utcnow
 from backend.services import lab_service as labs
+from backend.services import dashboard
+from backend.services.lab_proficiency import NEW, Proficiency, next_lab, proficiencies
 from backend.services.lab_checks import UNIQUE_DESCRIPTION
 from integrations.labs.base import LabRuntime
 
@@ -40,6 +42,20 @@ class RunSummary(BaseModel):
     finished_at: datetime | None
 
 
+class LabProficiency(BaseModel):
+    """실행 기록에서 계산한 단계와 다시 할 때 (D75). 점수가 아니다"""
+    stage: Literal["new", "practicing", "assisted", "solo", "familiar"]
+    retry_at: datetime | None  # 안 해 봤으면 없다
+    suggested_level: Literal["easy", "normal", "hard"]  # 시작 창에서 미리 고를 도움 수준 (D76)
+
+
+class NextLabInfo(BaseModel):
+    """다음에 할 실습 하나 (D76). 규칙으로 고르고 AI를 부르지 않는다"""
+    scenario_id: str
+    reason: Literal["retry", "weak_concept", "new"]
+    concepts: list[str]  # weak_concept이면 걸린 취약 개념 id
+
+
 class ScenarioInfo(BaseModel):
     id: str
     title: str
@@ -47,6 +63,7 @@ class ScenarioInfo(BaseModel):
     concepts: list[str]
     time_limit_minutes: int
     last_run: RunSummary | None  # 가장 최근 실행
+    proficiency: LabProficiency
 
 
 class ScenarioErrorInfo(BaseModel):
@@ -57,6 +74,7 @@ class ScenarioErrorInfo(BaseModel):
 class ScenarioListResponse(BaseModel):
     scenarios: list[ScenarioInfo]
     errors: list[ScenarioErrorInfo]
+    next: NextLabInfo | None  # 추천할 것이 없으면 없다
 
 
 class StartRequest(BaseModel):
@@ -99,14 +117,20 @@ class CheckInfo(BaseModel):
     description: str
 
 
+class FaultInfo(BaseModel):
+    id: str
+    description: str
+
+
 class RunResponse(BaseModel):
     run_id: int
     scenario_id: str
     title: str
+    type: str                   # build | troubleshoot
     status: str
     goal: str
     networks: dict[str, str]    # 대역 이름 → 이번 실행의 대역
-    addresses: list[AddressInfo]  # 배포할 때 넣은 주소
+    addresses: list[AddressInfo]  # 배포할 때 넣은 주소. 장애 해결 실습은 원래 설계의 주소(장애가 바꾼 것은 반영하지 않는다)
     nodes: list[NodeInfo]
     links: list[LinkInfo]
     level: str                  # easy | normal | hard
@@ -121,6 +145,7 @@ class RunResponse(BaseModel):
     passed_at: datetime | None
     finished_at: datetime | None
     error: str | None
+    fault: FaultInfo | None     # 장애 해결 실습: 심어 둔 장애. 통과하거나 끝난 뒤에만 있다
 
 
 class ResultInfo(BaseModel):
@@ -145,15 +170,21 @@ class AttemptResponse(BaseModel):
 
 @router.get("/labs")
 def list_labs(request: Request, session: SessionDep, runtime: RuntimeDep) -> ScenarioListResponse:
-    labs.expire_overdue(session, runtime, utcnow())
+    now = utcnow()
+    labs.expire_overdue(session, runtime, now)
     scenarios, errors = labs.load_scenarios(_scenarios_dir(request))
     last = labs.last_runs(session)
+    levels = proficiencies(session)
+    weak = {c.concept_id for c in dashboard.summary(session, now).weak_concepts}
+    pick = next_lab([(sc.id, list(sc.concepts)) for sc in scenarios], levels, weak, now)
     return ScenarioListResponse(
         scenarios=[ScenarioInfo(id=s.id, title=s.title, type=s.type, concepts=list(s.concepts),
                                 time_limit_minutes=s.time_limit_minutes,
-                                last_run=run_summary(session, last[s.id]) if s.id in last else None)
+                                last_run=run_summary(session, last[s.id]) if s.id in last else None,
+                                proficiency=lab_proficiency(levels, s.id))
                    for s in scenarios],
         errors=[ScenarioErrorInfo(scenario=name, message=message) for name, message in errors],
+        next=NextLabInfo(scenario_id=pick.scenario_id, reason=pick.reason, concepts=pick.concepts) if pick else None,
     )
 
 
@@ -230,7 +261,7 @@ def run_response(session: Session, run: LabRun, scenarios_dir: Path) -> RunRespo
     scenario = next((s for s in labs.load_scenarios(scenarios_dir)[0] if s.id == run.scenario_id), None)
     return RunResponse(
         run_id=run.id, scenario_id=run.scenario_id, title=scenario.title if scenario else run.scenario_id,
-        status=run.status, goal=run.goal, networks=lab.networks,
+        type=run.mode, status=run.status, goal=run.goal, networks=lab.networks,
         addresses=[AddressInfo(interface=str(e), address=a) for e, a in lab.preset_addresses],
         nodes=[NodeInfo(name=n.name, kind=n.kind, connect=_connect(lab.run_name, n.name, n.kind))
                for n in lab.topology.nodes],
@@ -244,7 +275,13 @@ def run_response(session: Session, run: LabRun, scenarios_dir: Path) -> RunRespo
         passed_at=to_kst(passed_at) if passed_at else None,
         finished_at=to_kst(run.finished_at) if run.finished_at else None,
         error=run.error,
+        fault=FaultInfo(id=lab.fault.id, description=lab.fault.description) if lab.fault and _over(run) else None,
     )
+
+
+def _over(run: LabRun) -> bool:
+    """통과했거나 끝났다. 장애 해결 실습의 심어 둔 장애는 이때부터 보여 준다 (D78)."""
+    return run.status not in ("deploying", "active")
 
 
 def attempt_response(session: Session, attempt: LabAttempt, run: LabRun) -> AttemptResponse:
@@ -275,6 +312,12 @@ def run_summary(session: Session, run: LabRun) -> RunSummary:
                       hints_used=labs.hints_used(session, run.id), started_at=to_kst(run.started_at),
                       passed_at=to_kst(passed_at) if passed_at else None,
                       finished_at=to_kst(run.finished_at) if run.finished_at else None)
+
+
+def lab_proficiency(levels: dict[str, Proficiency], scenario_id: str) -> LabProficiency:
+    p = levels.get(scenario_id, NEW)
+    return LabProficiency(stage=p.stage, retry_at=to_kst(p.retry_at) if p.retry_at else None,
+                          suggested_level=p.suggested_level)
 
 
 def _verified(session: Session, run: LabRun) -> list[LabAttempt]:

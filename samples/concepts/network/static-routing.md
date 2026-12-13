@@ -6,7 +6,7 @@ keywords: [Routing Table, Next Hop, Default Route]
 difficulty: 2
 prerequisites: [NET-005]
 related: [NET-001]
-labs: [LAB-002]
+labs: [LAB-002, LAB-003]
 ---
 
 # Static Routing

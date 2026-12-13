@@ -32,7 +32,7 @@ def test_sync_then_list_and_detail(client):
     static = concepts[2]
     assert static["prerequisites"] == ["NET-005"]
     assert static["related"] == ["NET-001"]
-    assert static["labs"] == ["LAB-002"]
+    assert static["labs"] == ["LAB-002", "LAB-003"]
     assert "content" not in static
 
     detail = client.get("/concepts/NET-010").json()

@@ -46,6 +46,7 @@ export type ConceptHistory = {
     last_reviewed_at: string | null;
     last_score: number | null; // 원래 질문의 최근 AI 평가 점수
     last_scored_at: string | null;
+    history: { rating: number; reviewed_at: string; scores: { kind: "original" | "variant"; score: number }[] }[]; // 최근 것부터. scores는 등급을 고르며 본 AI 평가
   }[];
   labs: { scenario_id: string; title: string | null; runs: LabRunSummary[] }[]; // title이 없으면 시나리오 파일이 없다
 };
@@ -158,6 +159,13 @@ export type LabRunSummary = {
   finished_at: string | null;
 };
 
+// 실행 기록에서 계산한 단계와 다시 할 때 (D75). 점수가 아니다
+export type LabProficiency = {
+  stage: "new" | "practicing" | "assisted" | "solo" | "familiar";
+  retry_at: string | null; // 안 해 봤으면 없다
+  suggested_level: LabLevel; // 시작 창에서 미리 고를 도움 수준 (D76)
+};
+
 export type LabScenario = {
   id: string;
   title: string;
@@ -165,9 +173,13 @@ export type LabScenario = {
   concepts: string[];
   time_limit_minutes: number;
   last_run: LabRunSummary | null;
+  proficiency: LabProficiency;
 };
 
-export type LabList = { scenarios: LabScenario[]; errors: { scenario: string; message: string }[] };
+// 다음에 할 실습 하나 (D76). 규칙으로 고른다: 다시 할 때가 지난 실습 → 취약 개념에 연결된 안 해 본 실습 → 안 해 본 실습
+export type NextLab = { scenario_id: string; reason: "retry" | "weak_concept" | "new"; concepts: string[] };
+
+export type LabList = { scenarios: LabScenario[]; errors: { scenario: string; message: string }[]; next: NextLab | null };
 
 export type LabResult = {
   check_id: string;
@@ -194,10 +206,11 @@ export type LabRun = {
   run_id: number;
   scenario_id: string;
   title: string;
+  type: string; // build | troubleshoot
   status: string;
   goal: string;
   networks: Record<string, string>; // 대역 이름 → 이번 실행의 대역
-  addresses: { interface: string; address: string }[]; // 배포할 때 넣은 주소
+  addresses: { interface: string; address: string }[]; // 배포할 때 넣은 주소. 장애 해결은 원래 설계의 주소
   nodes: { name: string; kind: string; connect: string }[];
   links: { a: string; b: string }[]; // 노드:인터페이스
   level: LabLevel;
@@ -212,6 +225,7 @@ export type LabRun = {
   passed_at: string | null;
   finished_at: string | null;
   error: string | null;
+  fault: { id: string; description: string } | null; // 장애 해결: 심어 둔 장애. 통과하거나 끝난 뒤에만 있다
 };
 
 export type LabHint = {
@@ -251,7 +265,7 @@ export type DashboardSummary = {
   categories: { category: string | null; stages: Stages; reviews: number; wrong: number }[]; // reviews·wrong은 최근 recent_days일
   weak_concepts: WeakConcept[];
   rules: { recent_days: number; forgot: number; struggled: number; low_score: number; low_score_count: number; mature_days: number };
-  labs: { scenario_id: string; title: string; runs: number; last_run: LabRunSummary | null }[];
+  labs: { scenario_id: string; title: string; runs: number; last_run: LabRunSummary | null; proficiency: LabProficiency }[];
   llm: LlmUsage;
 };
 
@@ -294,8 +308,8 @@ export const api = {
   createVariantQuestion: (cardId: number) => request<Question>("POST", `/cards/${cardId}/questions`),
   submitAnswer: (questionId: number, answer: string) =>
     request<Evaluation>("POST", `/questions/${questionId}/answers`, { answer }),
-  review: (cardId: number, rating: number) =>
-    request<ReviewResult>("POST", "/reviews", { card_id: cardId, rating }),
+  review: (cardId: number, rating: number, submissionIds: number[] = []) =>
+    request<ReviewResult>("POST", "/reviews", { card_id: cardId, rating, submission_ids: submissionIds }),
   folders: () => request<string[]>("GET", "/concepts/folders"),
   checkFiles: (folder: string, files: UploadFile[]) =>
     request<UploadResult>("POST", "/concepts/files?dry_run=true", { folder, files }),

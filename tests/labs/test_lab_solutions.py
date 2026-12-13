@@ -4,6 +4,8 @@
 - 형식 검사는 기본 `pytest`에서 Docker 없이 돈다.
 - 실제 검사는 `pytest -m lab`: 배포 → preset → 풀이 명령 → 검증 → 정리. 기준 풀이는 모든 검사를 통과하고,
   오답은 `fails`에 적은 검사만 실패해야 한다.
+- 장애 해결 실습(`faults`): 장애마다 그대로 두면 오답(`fails`만 실패), `fix`로 고치면 기준 풀이(모두 통과)다.
+  모든 장애에 항목이 있어야 한다.
 """
 import ipaddress
 import random
@@ -24,6 +26,7 @@ from tests.labs.lab_fixtures import ROOT, labelled, live_run_id, require_lab_too
 SOLUTIONS = Path(__file__).parent / "solutions"
 SCENARIOS = ROOT / "lab_scenarios"
 CASE_KEYS = {"id", "description", "steps", "fails"}
+FAULT_KEYS = {"fault", "description", "fails", "fix"}
 TOKEN = re.compile(r"\{([^{}]*)\}")
 VALUE = re.compile(r"^([a-z][a-z0-9_]*)\.(?:host\((-?[0-9]+)\)|(prefix|netmask|network))$")
 
@@ -36,12 +39,20 @@ class Case:
     description: str
     steps: dict[str, list[str]]    # 노드 → 차례로 실행할 명령
     fails: frozenset[str]          # 오답이 실패해야 하는 검사 id (기준 풀이는 비어 있다)
+    fault: str | None = None       # 장애 해결 실습: 심을 장애 id
 
 
 def load_cases(path: Path) -> list[Case]:
     raw = yaml.safe_load(path.read_text())
-    assert set(raw) <= {"solutions", "wrong"}, f"{path}: 모르는 키 {set(raw) - {'solutions', 'wrong'}}"
+    assert set(raw) <= {"solutions", "wrong", "faults"}, f"{path}: 모르는 키 {set(raw) - {'solutions', 'wrong', 'faults'}}"
     cases = []
+    for item in raw.get("faults") or []:
+        assert set(item) <= FAULT_KEYS, f"{path} {item.get('fault')}: 모르는 키 {set(item) - FAULT_KEYS}"
+        fault = item["fault"]
+        cases.append(Case(path.parent.name, "wrong", f"{fault}-unfixed", f"장애 그대로: {fault}", {},
+                          frozenset(item["fails"]), fault))
+        cases.append(Case(path.parent.name, "solution", f"{fault}-fixed", item["description"],
+                          {node: list(commands) for node, commands in item["fix"].items()}, frozenset(), fault))
     for key, kind in (("solutions", "solution"), ("wrong", "wrong")):
         for item in raw.get(key) or []:
             assert set(item) <= CASE_KEYS, f"{path} {item.get('id')}: 모르는 키 {set(item) - CASE_KEYS}"
@@ -85,17 +96,20 @@ def test_every_scenario_has_solutions_and_wrong_answers():
         assert "solution" in kinds and "wrong" in kinds, scenario_id
         ids = [c.id for c in ALL_CASES if c.scenario_id == scenario_id]
         assert len(ids) == len(set(ids)), f"{scenario_id}: 겹치는 id"
+        faults = {f.id for f in load_scenario(SCENARIOS / scenario_id).faults}
+        assert {c.fault for c in ALL_CASES if c.scenario_id == scenario_id and c.fault} == faults, \
+            f"{scenario_id}: 장애마다 기준 풀이가 있어야 한다"
 
 
 @pytest.mark.parametrize("case", ALL_CASES, ids=case_id)
 def test_case_is_well_formed(case):
     scenario = load_scenario(SCENARIOS / case.scenario_id)
-    assert case.steps and set(case.steps) <= {n.name for n in scenario.nodes}
+    assert (case.steps or case.fault) and set(case.steps) <= {n.name for n in scenario.nodes}
     if case.kind == "solution":
         assert not case.fails
     else:
         assert case.fails and case.fails <= {c.id for c in scenario.checks} | {UNIQUE_CHECK_ID}
-    lab = render(scenario, 1, random.Random(0))
+    lab = render(scenario, 1, random.Random(0), fault_id=case.fault)
     for commands in case.steps.values():
         assert commands
         for command in commands:
@@ -125,7 +139,7 @@ def test_fill():
 def test_case_on_containerlab(case, tmp_path):
     require_lab_tools()
     runtime = ContainerlabRuntime(tmp_path)
-    lab = render(load_scenario(SCENARIOS / case.scenario_id), live_run_id())
+    lab = render(load_scenario(SCENARIOS / case.scenario_id), live_run_id(), fault_id=case.fault)
     runtime.deploy(lab.run_name, lab.topology)
     try:
         apply_preset(runtime, lab)

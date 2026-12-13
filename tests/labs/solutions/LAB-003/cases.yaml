@@ -1,0 +1,28 @@
+# LAB-003 장애 해결 기준 풀이 (형식은 docs/lab-scenario-format.md "기준 풀이와 오답")
+# 장애마다: 그대로 두면 fails에 적은 검사만 실패하고, fix 명령으로 고치면 모든 검사를 통과해야 한다.
+# 정상 설정: PC1 lan1.host(10) – R1 eth1 lan1.host(1) / R1 eth2 transit.host(1) – R2 eth2 transit.host(2) / R2 eth1 lan2.host(1) – PC2 lan2.host(10)
+
+faults:
+  - fault: r1-missing-route
+    description: R1에 LAN2 경로를 다시 넣는다
+    fails: [pc1-to-pc2, pc2-to-pc1, r1-route]
+    fix:
+      r1: ['vtysh -c "configure terminal" -c "ip route {lan2.network}/{lan2.prefix} {transit.host(2)}"']
+
+  - fault: r2-wrong-next-hop
+    description: 틀린 다음 홉의 경로를 지우고 R1을 다음 홉으로 넣는다 (경로 자체는 설치돼 있어 경로 검사는 통과한다)
+    fails: [pc1-to-pc2, pc2-to-pc1]
+    fix:
+      r2: ['vtysh -c "configure terminal" -c "no ip route {lan1.network}/{lan1.prefix} {lan2.host(20)}" -c "ip route {lan1.network}/{lan1.prefix} {transit.host(1)}"']
+
+  - fault: r1-eth2-down
+    description: R1 eth2를 다시 올린다
+    fails: [pc1-to-pc2, pc2-to-pc1, r1-route, r2-route]
+    fix:
+      r1: ['vtysh -c "configure terminal" -c "interface eth2" -c "no shutdown"']
+
+  - fault: r2-eth1-wrong-mask
+    description: R2 eth1의 /29 주소를 지우고 원래 길이로 넣는다
+    fails: [pc1-to-pc2, pc2-to-pc1]
+    fix:
+      r2: ['vtysh -c "configure terminal" -c "interface eth1" -c "no ip address {lan2.host(1)}/29" -c "ip address {lan2.host(1)}/{lan2.prefix}"']

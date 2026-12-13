@@ -4,6 +4,8 @@
 
 - 시나리오 파일에는 정답 설정도 명령도 없다. 여기서 만드는 것은 토폴로지, 배포 때 넣을 주소(preset),
   주소를 채운 검사 목록뿐이다. 명령은 검사 종류마다 코드에 고정한다.
+- 예외: 장애 해결(troubleshoot) 실습은 정상 설정(baseline: 주소·경로)과 장애 후보(faults)를 쓴다.
+  실행마다 장애 하나를 골라 정상 설정에 심는다. 고른 장애는 실행 기록에 남고 끝날 때까지 학습자에게 숨긴다 (D78).
 - 검사가 가리키는 인터페이스의 주소는 preset이나 address 검사에서 정한다. 이 표가 주소 유일성 검사의
   "있어야 할 곳"이 된다.
 - 주소 대역은 실행마다 무작위로 고른다. 형식 오류는 읽을 때 모두 잡는다. 프리픽스 범위 안의 어떤 길이가
@@ -32,7 +34,9 @@ ENDPOINT_PATTERN = re.compile(r"^([a-z][a-z0-9]*):(eth[1-9][0-9]?)$")  # eth0은
 HOST_PATTERN = re.compile(r"^([a-z][a-z0-9_]*)\.host\((-?[0-9]+)\)$")
 PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]*)\}")
 
-TYPES = ("build",)  # 장애 해결(troubleshoot)은 Phase 6
+TYPES = ("build", "troubleshoot")
+FAULT_KINDS = ("wrong_next_hop", "missing_route", "interface_down", "wrong_prefix")
+MIN_PREFIX = 8
 TIME_LIMIT_DEFAULT, TIME_LIMIT_MAX = 60, 120
 MAX_PREFIX = 30  # /31·/32는 "첫 번째·마지막 사용 가능 주소"가 없다
 PRIVATE_POOLS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -44,7 +48,7 @@ CHOOSE_ATTEMPTS = 100
 
 SCENARIO_KEYS = {
     "id", "title", "type", "concepts", "time_limit_minutes",
-    "parameters", "nodes", "links", "preset", "goal", "checks",
+    "parameters", "nodes", "links", "preset", "baseline", "faults", "goal", "checks",
 }
 REQUIRED_KEYS = ("id", "title", "type", "concepts", "nodes", "links", "goal", "checks")
 
@@ -87,6 +91,26 @@ class Check:
 
 
 @dataclass(frozen=True)
+class Route:
+    """장애 해결 실습의 정상 경로. to는 대역 이름이거나 default, via는 다음 홉 인터페이스(그 주소)."""
+    node: str
+    to: str
+    via: Endpoint
+
+
+@dataclass(frozen=True)
+class Fault:
+    id: str
+    description: str                # 끝난 뒤 학습자에게 보여 줄 설명
+    kind: str                       # wrong_next_hop | missing_route | interface_down | wrong_prefix
+    node: str | None = None         # wrong_next_hop·missing_route: 경로가 있는 노드
+    to: str | None = None           # wrong_next_hop·missing_route: 경로의 목적지 (대역 이름이나 default)
+    via: HostAddress | None = None  # wrong_next_hop: 틀린 다음 홉
+    interface: Endpoint | None = None  # interface_down·wrong_prefix
+    prefix: int | None = None       # wrong_prefix: 틀린 프리픽스 길이
+
+
+@dataclass(frozen=True)
 class Scenario:
     id: str
     title: str
@@ -100,6 +124,8 @@ class Scenario:
     goal: str
     checks: tuple[Check, ...]
     source_hash: str  # 파일 내용의 sha256. 실행 기록에 남겨 파일이 바뀌어도 그때 실행을 재현한다
+    routes: tuple[Route, ...] = ()  # troubleshoot의 baseline.routes (주소는 preset_addresses에 들어간다)
+    faults: tuple[Fault, ...] = ()  # troubleshoot만
 
 
 # ---- 실행마다 렌더링한 결과 ----
@@ -117,6 +143,25 @@ class RenderedCheck:
 
 
 @dataclass(frozen=True)
+class RenderedRoute:
+    node: str
+    to: str   # 대역(예: 10.1.2.0/24)이나 default
+    via: str  # 다음 홉 주소
+
+
+@dataclass(frozen=True)
+class RenderedFault:
+    id: str
+    description: str
+    kind: str
+    node: str | None = None
+    to: str | None = None
+    via: str | None = None        # wrong_next_hop: 틀린 다음 홉 주소
+    interface: str | None = None  # 노드:인터페이스
+    address: str | None = None    # wrong_prefix: 틀린 프리픽스로 넣을 주소/프리픽스
+
+
+@dataclass(frozen=True)
 class RenderedLab:
     scenario_id: str
     scenario_hash: str
@@ -128,6 +173,8 @@ class RenderedLab:
     goal: str
     checks: tuple[RenderedCheck, ...]
     time_limit_minutes: int
+    routes: tuple[RenderedRoute, ...] = ()  # troubleshoot: 정상 경로 (장애는 넣을 때 fault로 바꾼다)
+    fault: RenderedFault | None = None      # troubleshoot: 이번 실행에 심은 장애. 끝날 때까지 숨긴다
 
 
 # ---- 읽기 ----
@@ -192,12 +239,25 @@ def parse_scenario(raw: bytes) -> Scenario:
             raise ScenarioError(f"{where}: links에 없는 인터페이스입니다: {endpoint}")
         return endpoint
 
-    preset = _mapping(meta.get("preset", {}), "preset")
-    _keys(preset, {"addresses"}, "preset")
+    # 구성 실습은 preset(주소)만, 장애 해결 실습은 baseline(주소·경로)과 faults. 구성 실습의 정답이 파일에 남지 않게
+    # baseline은 장애 해결 실습에만 쓴다 (§D-3)
+    troubleshoot = meta["type"] == "troubleshoot"
+    for key in ("baseline", "faults") if not troubleshoot else ("preset",):
+        if key in meta:
+            raise ScenarioError(f"{key}는 {'장애 해결(troubleshoot)' if key != 'preset' else '구성(build)'} 실습에만 씁니다")
+    if troubleshoot and ("baseline" not in meta or "faults" not in meta):
+        raise ScenarioError("장애 해결 실습에는 baseline과 faults가 있어야 합니다")
+    start_key = "baseline" if troubleshoot else "preset"
+    start = _mapping(meta.get(start_key, {}), start_key)
+    _keys(start, {"addresses", "routes"} if troubleshoot else {"addresses"}, start_key)
     preset_addresses = tuple(
-        (interface(k, "preset.addresses"), host_address(v, f"preset.addresses.{k}"))
-        for k, v in _mapping(preset.get("addresses", {}), "preset.addresses").items()
+        (interface(k, f"{start_key}.addresses"), host_address(v, f"{start_key}.addresses.{k}"))
+        for k, v in _mapping(start.get("addresses", {}), f"{start_key}.addresses").items()
     )
+    given_addresses = dict(preset_addresses)
+    routes = _routes(start.get("routes", []), kinds, by_name, given_addresses) if troubleshoot else ()
+    faults = (_faults(meta["faults"], routes, interfaces, given_addresses, by_name, host_address)
+              if troubleshoot else ())
 
     checks = _checks(meta["checks"], kinds, host_address, interface)
 
@@ -227,8 +287,95 @@ def parse_scenario(raw: bytes) -> Scenario:
         id=scenario_id, title=title.strip(), type=meta["type"], concepts=concepts,
         time_limit_minutes=time_limit, parameters=parameters, nodes=nodes, links=links,
         preset_addresses=preset_addresses, goal=goal, checks=checks,
-        source_hash=hashlib.sha256(raw).hexdigest(),
+        source_hash=hashlib.sha256(raw).hexdigest(), routes=routes, faults=faults,
     )
+
+
+def _route_target(value: Any, parameters: dict[str, Parameter], where: str) -> str:
+    if value != "default" and value not in parameters:
+        raise ScenarioError(f"{where}: to는 parameters의 대역 이름이거나 default여야 합니다: {value}")
+    return value
+
+
+def _routes(value: Any, kinds: dict[str, str], parameters: dict[str, Parameter],
+            addresses: dict[Endpoint, HostAddress]) -> tuple[Route, ...]:
+    if not isinstance(value, list):
+        raise ScenarioError("baseline.routes는 목록이어야 합니다")
+    routes: list[Route] = []
+    for item in value:
+        item = _mapping(item, "baseline.routes의 항목")
+        _keys(item, {"node", "to", "via"}, "baseline.routes")
+        node = item.get("node")
+        if node not in kinds:
+            raise ScenarioError(f"baseline.routes: nodes에 없는 노드입니다: {node}")
+        where = f"baseline.routes({node})"
+        to = _route_target(item.get("to"), parameters, where)
+        via = _endpoint(item.get("via"), where)
+        if via not in addresses:
+            raise ScenarioError(f"{where}: via {via}의 주소가 baseline.addresses에 없습니다")
+        if via.node == node:
+            raise ScenarioError(f"{where}: via는 다른 노드의 인터페이스여야 합니다")
+        if any(r.node == node and r.to == to for r in routes):
+            raise ScenarioError(f"{where}: {to}로 가는 경로가 두 번 있습니다")
+        routes.append(Route(node, to, via))
+    return tuple(routes)
+
+
+def _faults(value: Any, routes: tuple[Route, ...], interfaces: set[Endpoint], addresses: dict[Endpoint, HostAddress],
+            parameters: dict[str, Parameter], host_address) -> tuple[Fault, ...]:
+    if not isinstance(value, list) or not value:
+        raise ScenarioError("faults는 비어 있지 않은 목록이어야 합니다")
+    faults: list[Fault] = []
+    for item in value:
+        item = _mapping(item, "faults의 항목")
+        fault_id = item.get("id")
+        if not isinstance(fault_id, str) or not CHECK_ID_PATTERN.match(fault_id):
+            raise ScenarioError(f"장애 id는 소문자·숫자·-여야 합니다: {fault_id}")
+        if any(f.id == fault_id for f in faults):
+            raise ScenarioError(f"장애 id가 겹칩니다: {fault_id}")
+        where = f"장애 {fault_id}"
+        present = [k for k in FAULT_KINDS if k in item]
+        if len(present) != 1:
+            raise ScenarioError(f"{where}: {', '.join(FAULT_KINDS)} 중 하나만 써야 합니다")
+        kind = present[0]
+        _keys(item, {"id", "description", kind}, where)
+        description = _text(item.get("description"), f"{where}의 description").strip()
+        spec = item[kind]
+
+        if kind in ("wrong_next_hop", "missing_route"):
+            spec = _mapping(spec, f"{where}.{kind}")
+            _keys(spec, {"node", "to", "via"} if kind == "wrong_next_hop" else {"node", "to"}, where)
+            node, to = spec.get("node"), _route_target(spec.get("to"), parameters, where)
+            route = next((r for r in routes if r.node == node and r.to == to), None)
+            if route is None:
+                raise ScenarioError(f"{where}: baseline.routes에 {node}의 {to} 경로가 없습니다")
+            if kind == "missing_route":
+                fault = Fault(fault_id, description, kind, node=node, to=to)
+            else:
+                via = host_address(spec.get("via"), where)
+                if via == addresses[route.via]:
+                    raise ScenarioError(f"{where}: via가 정상 다음 홉과 같습니다")
+                fault = Fault(fault_id, description, kind, node=node, to=to, via=via)
+        elif kind == "interface_down":
+            endpoint = _endpoint(spec, where)
+            if endpoint not in interfaces:
+                raise ScenarioError(f"{where}: links에 없는 인터페이스입니다: {endpoint}")
+            fault = Fault(fault_id, description, kind, interface=endpoint)
+        else:
+            spec = _mapping(spec, f"{where}.{kind}")
+            _keys(spec, {"interface", "prefix"}, where)
+            endpoint = _endpoint(spec.get("interface"), where)
+            if endpoint not in addresses:
+                raise ScenarioError(f"{where}: {endpoint}의 주소가 baseline.addresses에 없습니다")
+            parameter = parameters[addresses[endpoint].parameter]
+            prefix = spec.get("prefix")
+            if parameter.prefix_min != parameter.prefix_max:  # 길이가 실행마다 바뀌면 "틀린 길이"가 정해지지 않는다
+                raise ScenarioError(f"{where}: 대역 {parameter.name}의 prefix가 고정이어야 합니다")
+            if not _is_int(prefix) or not MIN_PREFIX <= prefix <= MAX_PREFIX or prefix == parameter.prefix_max:
+                raise ScenarioError(f"{where}: prefix는 /{MIN_PREFIX}~/{MAX_PREFIX} 정수이고 정상 길이와 달라야 합니다")
+            fault = Fault(fault_id, description, kind, interface=endpoint, prefix=prefix)
+        faults.append(fault)
+    return tuple(faults)
 
 
 def _parameters(value: Any) -> tuple[Parameter, ...]:
@@ -368,8 +515,12 @@ def _check_distinct(addresses: dict[Endpoint, HostAddress], parameters: dict[str
 
 # ---- 렌더링 ----
 
-def render(scenario: Scenario, run_id: int, rng: random.Random | None = None) -> RenderedLab:
-    """실행 하나의 대역을 고르고 주소를 채운다. 고른 결과는 실행 기록에 그대로 남긴다."""
+def render(scenario: Scenario, run_id: int, rng: random.Random | None = None,
+           fault_id: str | None = None) -> RenderedLab:
+    """실행 하나의 대역을 고르고 주소를 채운다. 고른 결과는 실행 기록에 그대로 남긴다.
+
+    장애 해결 실습은 장애 하나를 무작위로 고른다. fault_id를 주면 그 장애를 쓴다(기준 풀이 테스트).
+    """
     rng = rng or random.SystemRandom()
     networks = _choose_networks(scenario.parameters, rng)
 
@@ -410,6 +561,25 @@ def render(scenario: Scenario, run_id: int, rng: random.Random | None = None) ->
         expected[str(address(by_endpoint[endpoint]))] = endpoint
 
     goal = PLACEHOLDER_PATTERN.sub(lambda m: str(networks[m.group(1)]), scenario.goal)
+
+    def target(to: str | None) -> str | None:
+        return to if to in (None, "default") else str(networks[to])
+
+    routes = tuple(RenderedRoute(r.node, target(r.to), str(address(preset[r.via]))) for r in scenario.routes)
+    fault = None
+    if scenario.faults:
+        if fault_id is None:
+            chosen = rng.choice(scenario.faults)
+        else:
+            chosen = next((f for f in scenario.faults if f.id == fault_id), None)
+            if chosen is None:
+                raise ScenarioError(f"없는 장애입니다: {fault_id}")
+        fault = RenderedFault(
+            chosen.id, chosen.description, chosen.kind, node=chosen.node, to=target(chosen.to),
+            via=str(address(chosen.via)) if chosen.via else None,
+            interface=str(chosen.interface) if chosen.interface else None,
+            address=f"{address(preset[chosen.interface])}/{chosen.prefix}" if chosen.prefix else None,
+        )
     return RenderedLab(
         scenario_id=scenario.id,
         scenario_hash=scenario.source_hash,
@@ -421,6 +591,8 @@ def render(scenario: Scenario, run_id: int, rng: random.Random | None = None) ->
         goal=goal,
         checks=tuple(checks),
         time_limit_minutes=scenario.time_limit_minutes,
+        routes=routes,
+        fault=fault,
     )
 
 

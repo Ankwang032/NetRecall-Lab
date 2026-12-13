@@ -58,7 +58,7 @@ def parse(text: str):
 
 def test_repo_scenarios_all_load():
     dirs = sorted(p for p in ROOT.iterdir() if p.is_dir())
-    assert [d.name for d in dirs] == ["LAB-001", "LAB-002"]
+    assert [d.name for d in dirs] == ["LAB-001", "LAB-002", "LAB-003"]
     for d in dirs:
         scenario = load_scenario(d)
         assert all(len(c.hints) == 3 for c in scenario.checks), f"{d.name}: 검사마다 힌트 3단계"
@@ -144,7 +144,7 @@ def test_folder_name_must_match_id(tmp_path):
 @pytest.mark.parametrize("old, new, message", [
     ("title: 라우터 두 대", "title: 라우터 두 대\nimage: evil", "알 수 없는 키: image"),
     ("id: LAB-900", "id: LAB-9", "id 형식"),
-    ("type: build", "type: troubleshoot", "type은 build"),
+    ("type: build", "type: quiz", "type은 build"),
     ("concepts: [NET-010]", "concepts: []", "concepts"),
     ("concepts: [NET-010]", "concepts: [net-010]", "개념 id 형식"),
     ("type: build", "type: build\ntime_limit_minutes: 0", "time_limit_minutes"),
@@ -277,3 +277,57 @@ def test_broken_yaml():
         parse("id: [")
     with pytest.raises(ScenarioError, match="매핑"):
         parse("- 1")
+
+
+# ---- 장애 해결 실습 (D78) ----
+
+LAB_003 = (ROOT / "LAB-003" / "scenario.yaml").read_text()
+
+
+def test_lab_003_picks_one_fault_per_run_and_keeps_baseline_routes():
+    scenario = load_scenario(ROOT / "LAB-003")
+    assert [f.kind for f in scenario.faults] == ["missing_route", "wrong_next_hop", "interface_down", "wrong_prefix"]
+    picked = {render(scenario, 1, random.Random(seed)).fault.id for seed in range(30)}
+    assert picked == {f.id for f in scenario.faults}  # 무작위로 고른다
+
+    lab = render(scenario, 1, random.Random(0), fault_id="r2-eth1-wrong-mask")
+    nets = {name: ipaddress.IPv4Network(n) for name, n in lab.networks.items()}
+    assert lab.fault.address == f"{nets['lan2'].network_address + 1}/29"
+    assert [(r.node, r.to, r.via) for r in lab.routes] == [
+        ("pc1", "default", str(nets["lan1"].network_address + 1)),
+        ("pc2", "default", str(nets["lan2"].network_address + 1)),
+        ("r1", str(nets["lan2"]), str(nets["transit"].network_address + 2)),
+        ("r2", str(nets["lan1"]), str(nets["transit"].network_address + 1)),
+    ]
+    with pytest.raises(ScenarioError, match="없는 장애"):
+        render(scenario, 1, fault_id="nope")
+
+
+def test_build_scenarios_have_no_fault():
+    lab = render(load_scenario(ROOT / "LAB-002"), 1, random.Random(0))
+    assert (lab.routes, lab.fault) == ((), None)
+
+
+@pytest.mark.parametrize(("old", "new", "message"), [
+    ("type: troubleshoot", "type: build", "baseline는 장애 해결"),
+    ("baseline:", "preset:", "preset는 구성"),
+    ("    - {node: r1,  to: lan2,    via: r2:eth2}", "    - {node: r1,  to: lan9,    via: r2:eth2}", "대역 이름이거나 default"),
+    ("    - {node: r1,  to: lan2,    via: r2:eth2}", "    - {node: r1,  to: lan2,    via: r1:eth1}", "다른 노드의 인터페이스"),
+    ("    - {node: r2,  to: lan1,    via: r1:eth2}", "    - {node: r1,  to: lan2,    via: r2:eth1}", "두 번 있습니다"),
+    ("missing_route: {node: r1, to: lan2}", "missing_route: {node: pc1, to: lan2}", "pc1의 lan2 경로가 없습니다"),
+    ("via: lan2.host(20)}", "via: transit.host(1)}", "정상 다음 홉과 같습니다"),
+    ("interface_down: r1:eth2", "interface_down: r1:eth5", "links에 없는 인터페이스"),
+    ("prefix: 29}", "prefix: 24}", "정상 길이와 달라야"),
+    ("    missing_route: {node: r1, to: lan2}", "    missing_route: {node: r1, to: lan2}\n    interface_down: r1:eth2", "하나만"),
+    ("  - id: r1-eth2-down", "  - id: r1-missing-route", "장애 id가 겹칩니다"),
+])
+def test_invalid_troubleshoot_scenarios(old, new, message):
+    assert old in LAB_003
+    with pytest.raises(ScenarioError, match=message):
+        parse(LAB_003.replace(old, new, 1))
+
+
+def test_troubleshoot_needs_faults():
+    without = LAB_003[:LAB_003.index("faults:")] + LAB_003[LAB_003.index("goal:"):]
+    with pytest.raises(ScenarioError, match="baseline과 faults가"):
+        parse(without)

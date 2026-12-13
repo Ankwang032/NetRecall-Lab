@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { ArrowLeftIcon, ShuffleIcon, SpinnerIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { toast } from "sonner";
-import { api, errorMessage, type DueCard, type Question, type ReviewResult } from "@/api";
+import { api, errorMessage, type DueCard, type Evaluation, type Question, type ReviewResult } from "@/api";
 import { AnswerRound } from "@/components/AnswerRound";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -53,6 +53,11 @@ function CardStudy({ card, onRated }: { card: DueCard; onRated: (r: ReviewResult
   const [variant, setVariant] = useState<Question | null>(null);
   const [variantBusy, setVariantBusy] = useState(false);
   const [variantError, setVariantError] = useState<string | null>(null);
+  const [submissionIds, setSubmissionIds] = useState<number[]>([]); // 등급을 저장할 때 이 복습에 연결한다
+
+  function evaluated(evaluation: Evaluation) {
+    setSubmissionIds((ids) => [...ids, evaluation.submission_id]);
+  }
 
   async function submitOriginal(answer: string) {
     original.current ??= await api.createOriginalQuestion(card.card_id);
@@ -84,7 +89,10 @@ function CardStudy({ card, onRated }: { card: DueCard; onRated: (r: ReviewResult
         question={card.question}
         draftKey={draftKey.card(card.card_id)}
         submit={submitOriginal}
-        onEvaluated={() => setFirstDone(true)}
+        onEvaluated={(e) => {
+          evaluated(e);
+          setFirstDone(true);
+        }}
       />
 
       {firstDone && !variant && (
@@ -123,11 +131,11 @@ function CardStudy({ card, onRated }: { card: DueCard; onRated: (r: ReviewResult
           }
           draftKey={draftKey.question(variant.question_id)}
           submit={(answer) => api.submitAnswer(variant.question_id, answer)}
-          onEvaluated={() => {}}
+          onEvaluated={evaluated}
         />
       )}
 
-      {firstDone && <RatingPanel cardId={card.card_id} onRated={onRated} />}
+      {firstDone && <RatingPanel cardId={card.card_id} submissionIds={submissionIds} onRated={onRated} />}
     </div>
   );
 }
@@ -139,7 +147,9 @@ const RATINGS = [
   { value: 4, label: "Easy", hint: "쉽게 기억", dot: "bg-success" },
 ];
 
-function RatingPanel({ cardId, onRated }: { cardId: number; onRated: (r: ReviewResult) => void }) {
+type RatingProps = { cardId: number; submissionIds: number[]; onRated: (r: ReviewResult) => void };
+
+function RatingPanel({ cardId, submissionIds, onRated }: RatingProps) {
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -147,7 +157,7 @@ function RatingPanel({ cardId, onRated }: { cardId: number; onRated: (r: ReviewR
     setBusy(value);
     setError(null);
     try {
-      onRated(await api.review(cardId, value));
+      onRated(await api.review(cardId, value, submissionIds));
     } catch (e) {
       setError(errorMessage(e));
       setBusy(null);

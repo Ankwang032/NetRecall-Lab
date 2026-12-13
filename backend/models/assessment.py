@@ -38,6 +38,8 @@ class AnswerSubmission(Base):
     question_id: Mapped[int] = mapped_column(ForeignKey("questions.id"), index=True)
     answer: Mapped[str] = mapped_column(Text)
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # 등급을 고를 때 이 답안을 보고 골랐다. 등급을 고르지 않고 떠난 답안은 비어 있다
+    review_log_id: Mapped[int | None] = mapped_column(ForeignKey("review_logs.id"), index=True)
 
 
 class AnswerEvaluation(Base):

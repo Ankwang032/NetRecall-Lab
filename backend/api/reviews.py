@@ -12,7 +12,7 @@ from backend.api.deps import get_session
 from backend.core.time import to_kst
 from backend.models.concept import utcnow
 from backend.services.review_service import (
-    CardNotFound, CardNotReviewable, due_cards, new_cards, submit_review,
+    CardNotFound, CardNotReviewable, SubmissionNotLinkable, due_cards, new_cards, submit_review,
 )
 
 router = APIRouter(prefix="/reviews")
@@ -31,6 +31,8 @@ class DueCard(BaseModel):
 class ReviewRequest(BaseModel):
     card_id: int
     rating: int = Field(ge=1, le=4, description="1=Again, 2=Hard, 3=Good, 4=Easy")
+    # 등급을 고르며 본 답안(원래 질문·변형 질문). 이 복습 기록에 연결한다
+    submission_ids: list[int] = Field(default_factory=list, max_length=10)
 
 
 class ReviewResponse(BaseModel):
@@ -60,12 +62,16 @@ def _due_card(card, concept) -> DueCard:
 @router.post("")
 def review(body: ReviewRequest, session: SessionDep) -> ReviewResponse:
     try:
-        log = submit_review(session, body.card_id, body.rating, utcnow())
+        log = submit_review(session, body.card_id, body.rating, utcnow(), body.submission_ids)
     except CardNotFound as exc:
         raise HTTPException(status_code=404, detail="카드가 없습니다") from exc
     except CardNotReviewable as exc:
         raise HTTPException(
             status_code=409, detail="질문이 삭제됐거나 보관된 개념의 카드입니다",
+        ) from exc
+    except SubmissionNotLinkable as exc:
+        raise HTTPException(
+            status_code=409, detail=f"답안 {exc.args[0]}은 이 카드의 답안이 아니거나 이미 다른 복습에 연결됐습니다",
         ) from exc
     return ReviewResponse(card_id=log.card_id, rating=log.rating,
                           reviewed_at=to_kst(log.reviewed_at), next_due_at=to_kst(log.next_due_at))

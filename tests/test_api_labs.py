@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,8 +28,10 @@ def test_list_labs(client):
     assert body["scenarios"] == [{
         "id": "LAB-001", "title": "대역의 첫 주소와 마지막 주소로 통신하기", "type": "build",
         "concepts": ["NET-005"], "time_limit_minutes": 60, "last_run": None,
+        "proficiency": {"stage": "new", "retry_at": None, "suggested_level": "normal"},
     }]
     assert body["errors"] == []
+    assert body["next"] == {"scenario_id": "LAB-001", "reason": "new", "concepts": []}  # 안 해 본 실습
 
 
 def test_list_labs_shows_last_run(client, runtime):
@@ -45,6 +47,11 @@ def test_list_labs_shows_last_run(client, runtime):
         {"run_id": 2, "status": "passed", "level": "easy", "attempts": 1, "attempts_to_pass": 1, "hints_used": 1,
          "finished_at": None}
     assert last["passed_at"].endswith("+09:00")
+    # 쉬움 수준·힌트로 통과했으니 도움받은 통과, 다시 할 때는 통과 7일 뒤
+    proficiency = client.get("/labs").json()["scenarios"][0]["proficiency"]
+    assert (proficiency["stage"], proficiency["suggested_level"]) == ("assisted", "normal")
+    assert client.get("/labs").json()["next"] is None  # 해 봤고 다시 할 때가 아직이다
+    assert datetime.fromisoformat(proficiency["retry_at"]) - datetime.fromisoformat(last["passed_at"]) == timedelta(days=7)
 
 
 def test_list_labs_checks_time_limit(client, runtime, monkeypatch):
@@ -57,7 +64,7 @@ def test_list_labs_checks_time_limit(client, runtime, monkeypatch):
 
 def test_repo_scenarios_are_served_by_default(tmp_path):
     client = TestClient(create_app(f"sqlite:///{tmp_path / 'api.db'}", tmp_path, lab_runtime=FakeLabRuntime()))
-    assert [s["id"] for s in client.get("/labs").json()["scenarios"]] == ["LAB-001", "LAB-002"]
+    assert [s["id"] for s in client.get("/labs").json()["scenarios"]] == ["LAB-001", "LAB-002", "LAB-003"]
 
 
 def test_full_run(client, runtime):
@@ -208,3 +215,33 @@ def test_hard_level_hides_checks_and_results_until_finished(client, runtime):
 
 def test_level_must_be_known(client):
     assert client.post("/labs/LAB-001/runs", json={"level": "expert"}).status_code == 422
+
+
+def test_next_lab_is_the_overdue_retry_with_suggested_level(client, runtime, monkeypatch):
+    client.post("/labs/LAB-001/runs")
+    client.post("/lab-runs/1/finish")  # 통과 못 하고 끝냄 → 연습 중, 7일 뒤 다시
+    later = utcnow() + timedelta(days=8)
+    monkeypatch.setattr(labs_api, "utcnow", lambda: later)
+    body = client.get("/labs").json()
+    assert body["next"] == {"scenario_id": "LAB-001", "reason": "retry", "concepts": []}
+    assert body["scenarios"][0]["proficiency"]["suggested_level"] == "easy"
+
+
+class AcceptAll(FakeLabRuntime):
+    """모든 명령이 성공한다 (장애 해결 실습의 정상 설정·장애 넣기)."""
+    def exec(self, run_name, node, argv):
+        self.calls.append((run_name, node, tuple(argv)))
+        return ExecResult(0, "", "")
+
+
+def test_troubleshoot_hides_the_fault_until_the_run_is_over(tmp_path):
+    client = TestClient(create_app(f"sqlite:///{tmp_path / 'api.db'}", tmp_path, lab_runtime=AcceptAll()))
+    run = client.post("/labs/LAB-003/runs").json()
+    assert (run["type"], run["status"], run["fault"]) == ("troubleshoot", "active", None)
+    assert len(run["addresses"]) == 6 and "routes" not in run  # 주소표(원래 설계)는 주고 정상 경로는 주지 않는다
+    assert client.get(f"/lab-runs/{run['run_id']}").json()["fault"] is None
+
+    done = client.post(f"/lab-runs/{run['run_id']}/finish").json()
+    assert done["status"] == "abandoned"
+    assert done["fault"]["id"] in {"r1-missing-route", "r2-wrong-next-hop", "r1-eth2-down", "r2-eth1-wrong-mask"}
+    assert done["fault"]["description"]

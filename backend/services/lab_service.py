@@ -22,7 +22,9 @@ from integrations.labs.base import Endpoint, LabRuntime, LabRuntimeError, Render
 
 from .lab_checks import UNIQUE_CHECK_ID, UNIQUE_DESCRIPTION, UNIQUE_HINTS, CommandOutput, collect_state, verify
 from .lab_preset import apply_preset
-from .lab_scenario import SCENARIO_FILE, RenderedCheck, RenderedLab, Scenario, ScenarioError, load_scenario, render
+from .lab_scenario import (
+    SCENARIO_FILE, RenderedCheck, RenderedFault, RenderedLab, RenderedRoute, Scenario, ScenarioError, load_scenario, render,
+)
 
 LIVE = ("deploying", "active", "passed")  # 환경이 있을 수 있는 상태 (destroyed_at이 없을 때)
 # 도움 수준 → 검사마다 볼 수 있는 힌트 단계 수. hard는 힌트가 없고, 끝낼 때까지 검사 목록·검사별 결과도 숨긴다
@@ -338,6 +340,9 @@ def rendered_lab(run: LabRun) -> RenderedLab:
             for c in checks["checks"]
         ),
         time_limit_minutes=int((_aware(run.expires_at) - _aware(run.started_at)).total_seconds() // 60),
+        # 장애 해결 실습만 있다 (D78). 정상 경로는 정답이라 학습자에게 보내지 않는다
+        routes=tuple(RenderedRoute(*r) for r in topology.get("routes", [])),
+        fault=RenderedFault(**checks["fault"]) if checks.get("fault") else None,
     )
 
 
@@ -360,9 +365,12 @@ def _store(run: LabRun, lab: RenderedLab) -> None:
         "links": [[str(link.a), str(link.b)] for link in lab.topology.links],
         "preset_addresses": [[str(e), a] for e, a in lab.preset_addresses],
     }
+    if lab.routes:  # 장애 해결 실습만
+        run.topology_json["routes"] = [[r.node, r.to, r.via] for r in lab.routes]
     run.checks_json = {
         "checks": [asdict(c) for c in lab.checks],
         "expected_addresses": {ip: str(e) for ip, e in lab.expected_addresses.items()},
+        "fault": asdict(lab.fault) if lab.fault else None,
     }
     run.goal = lab.goal
 

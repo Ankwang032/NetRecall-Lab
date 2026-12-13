@@ -59,13 +59,15 @@ checks:
 |---|---|---|---|
 | `id` | 필수 | `LAB-` + 숫자 3자리 이상 | 폴더 이름과 같아야 합니다. 개념 frontmatter의 `labs`가 이 id를 가리킵니다 |
 | `title` | 필수 | 문자열 | |
-| `type` | 필수 | `build` | 구성 실습. 장애 해결(`troubleshoot`)은 아직 없습니다 |
+| `type` | 필수 | `build` 또는 `troubleshoot` | 구성 실습 또는 장애 해결 실습 ([장애 해결 실습](#장애-해결-실습-troubleshoot)) |
 | `concepts` | 필수 | 개념 id 목록 (1개 이상) | 이 실습이 다루는 개념 |
 | `time_limit_minutes` | 선택 | 1~120 정수, 기본 60 | 시간이 지나면 환경을 지웁니다 |
 | `parameters` | 선택 | 아래 참고 | 실행마다 고르는 주소 대역 |
 | `nodes` | 필수 | 아래 참고 | 1~6개 |
 | `links` | 필수 | 아래 참고 | |
-| `preset` | 선택 | 아래 참고 | 배포할 때 넣는 설정 |
+| `preset` | 선택 | 아래 참고 | 배포할 때 넣는 설정 (구성 실습만) |
+| `baseline` | 장애 해결은 필수 | 아래 참고 | 정상 설정: 주소와 정적 경로 (장애 해결 실습만) |
+| `faults` | 장애 해결은 필수 | 아래 참고 | 장애 후보. 실행마다 하나를 심는다 (장애 해결 실습만) |
 | `goal` | 필수 | 문자열 | 학습자에게 보여 줄 목표. `{대역 이름}`은 고른 대역(예: `10.37.84.64/27`)으로 바뀝니다 |
 | `checks` | 필수 | 아래 참고 (1개 이상) | |
 
@@ -121,6 +123,48 @@ preset:
 
 - 지금은 `addresses`(인터페이스 주소)만 있습니다. 항목 종류마다 실행할 명령은 코드에 고정되어 있습니다.
 - 인터페이스는 `links`에 있어야 합니다.
+
+## 장애 해결 실습 (troubleshoot)
+
+정상 설정(`baseline`)을 넣은 뒤 장애 후보(`faults`) 중 하나를 실행마다 무작위로 골라 심습니다. 학습자는 원인을 찾아 고치고, 검사는 구성 실습과 같습니다. 예시: [LAB-003](../lab_scenarios/LAB-003/scenario.yaml)
+
+```yaml
+type: troubleshoot
+baseline:
+  addresses:                       # preset.addresses와 같은 형식. 화면의 주소표(원래 설계)가 된다
+    r1:eth2: transit.host(1)
+    r2:eth2: transit.host(2)
+    # ...
+  routes:                          # 정적 경로. to는 대역 이름이나 default, via는 다음 홉 인터페이스
+    - {node: pc1, to: default, via: r1:eth1}
+    - {node: r1,  to: lan2,    via: r2:eth2}
+faults:
+  - id: r1-missing-route           # 소문자·숫자·-
+    description: R1에 LAN2로 가는 정적 경로가 빠져 있었습니다   # 끝난 뒤 보여 줄 설명
+    missing_route: {node: r1, to: lan2}
+  - id: r2-wrong-next-hop
+    description: ...
+    wrong_next_hop: {node: r2, to: lan1, via: lan2.host(20)}
+  - id: r1-eth2-down
+    description: ...
+    interface_down: r1:eth2
+  - id: r2-eth1-wrong-mask
+    description: ...
+    wrong_prefix: {interface: r2:eth1, prefix: 29}
+```
+
+| 장애 종류 | 형식 | 넣는 방법 |
+|---|---|---|
+| `missing_route` | `{node, to}` | `baseline.routes`의 그 경로를 넣지 않는다 |
+| `wrong_next_hop` | `{node, to, via: 주소 식}` | 그 경로의 다음 홉을 `via` 주소로 바꿔 넣는다. 정상 다음 홉과 같으면 오류입니다 |
+| `interface_down` | `노드:인터페이스` | 모두 넣은 뒤 그 인터페이스를 내린다 (라우터는 vtysh `shutdown`, Linux는 `ip link set down`) |
+| `wrong_prefix` | `{interface, prefix}` | 그 인터페이스 주소를 틀린 프리픽스 길이로 넣는다. 대역의 `prefix`가 고정이어야 하고 정상 길이와 달라야 합니다 |
+
+- `baseline`과 `faults`는 장애 해결 실습에만 씁니다. 구성 실습에 `baseline`을 쓰면 정답이 파일에 남기 때문입니다. 장애 해결 실습은 `preset` 대신 `baseline.addresses`를 씁니다.
+- 경로를 넣는 명령도 코드에 고정되어 있습니다: 라우터는 vtysh `ip route <대역> <다음 홉>`, Linux는 `ip route add <대역|default> via <다음 홉>`.
+- Linux 노드의 경로는 다음 홉이 같은 대역 안에 있어야 들어갑니다. 그래서 Linux 노드의 `wrong_next_hop`은 같은 대역의 다른 주소를 쓰고, PC 쪽 `wrong_prefix`는 게이트웨이가 대역 밖으로 빠지면 배포가 실패하니 쓰지 않습니다(LAB-003은 라우터 쪽에 둡니다).
+- 고른 장애는 실행 기록에 남고, 통과하거나 끝날 때까지 학습자에게 보여 주지 않습니다. 화면과 CLI의 주소표는 원래 설계(`baseline.addresses`)입니다.
+- 힌트에는 `baseline.addresses`의 주소를 `{노드:인터페이스}`로 쓸 수 있습니다. 어느 장애인지 알려 주는 힌트는 쓰지 않습니다(장애는 실행마다 다릅니다).
 
 ## checks: 검사
 
@@ -198,6 +242,16 @@ wrong:                           # fails에 적은 검사만 실패해야 한다
 ```
 
 - 시나리오마다 기준 풀이와 오답이 하나 이상 있어야 합니다.
+- 장애 해결 실습은 `faults`로 씁니다. 장애마다 항목이 하나씩 있어야 하고, 그대로 두면 `fails`에 적은 검사만 실패하고 `fix` 명령으로 고치면 모든 검사를 통과해야 합니다.
+
+```yaml
+faults:
+  - fault: r1-eth2-down
+    description: R1 eth2를 다시 올린다
+    fails: [pc1-to-pc2, pc2-to-pc1, r1-route, r2-route]
+    fix:
+      r1: ['vtysh -c "configure terminal" -c "interface eth2" -c "no shutdown"']
+```
 - 명령 안의 식은 실행마다 고른 대역으로 바뀝니다: `{대역.host(n)}`(주소만), `{대역.prefix}`(프리픽스 길이), `{대역.netmask}`, `{대역.network}`(네트워크 주소).
 - 명령은 셸을 거치지 않고 인자 목록으로 나눠 실행합니다(따옴표는 셸처럼 쓸 수 있지만 `|`·`;` 같은 셸 문법은 안 됩니다). 명령이 실패하면(종료 코드가 0이 아니면) 오답이 아니라 풀이 파일의 오류로 보고 테스트가 실패합니다.
 - `fails`에는 시나리오의 검사 id와 주소 유일성 자동 검사(`auto:unique-addresses`)를 쓸 수 있습니다.
